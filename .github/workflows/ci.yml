@@ -17,18 +17,18 @@ jobs:
           cache: maven
       - uses: actions/checkout@v4
         with:
-          repository: lupa-dev/lupa-protocol
+          repository: uselupa/lupa-protocol
           path: .deps/lupa-protocol
       - name: Install lupa-protocol
         run: mvn -B -q -f .deps/lupa-protocol/pom.xml install -DskipTests
       - uses: actions/checkout@v4
         with:
-          repository: lupa-dev/lupa-agent-java
+          repository: uselupa/lupa-agent-java
           path: .deps/lupa-agent-java
       - name: Install lupa-agent-java
         run: mvn -B -q -f .deps/lupa-agent-java/pom.xml install -DskipTests
       - uses: actions/checkout@v4
         with:
-          repository: lupa-dev/lupa-agent-python
+          repository: uselupa/lupa-agent-python
           path: .deps/lupa-agent-python
       - run: mvn -B -q verify -Dpython.agent.dir=${{ github.workspace }}/.deps/lupa-agent-python
