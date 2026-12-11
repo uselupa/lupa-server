@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <groupId>dev.lupa</groupId>
+  <artifactId>lupa-server</artifactId>
+  <version>0.18.0</version>
+  <packaging>jar</packaging>
+
+  <name>Lupa server</name>
+  <description>One place to set probes for every instance of an application, with an audit trail.</description>
+
+  <properties>
+    <maven.compiler.release>17</maven.compiler.release>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <!-- Checkout of lupa-agent-python, whose files are packed for Python programs that are already running.
+         Override with -Dpython.agent.dir=... ; when it is missing the build warns and packs an empty file. -->
+    <python.agent.dir>${project.basedir}/../lupa-agent-python</python.agent.dir>
+  </properties>
+
+  <dependencies>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <version>5.10.2</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>dev.lupa</groupId>
+      <artifactId>lupa-protocol</artifactId>
+      <version>${project.version}</version>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <finalName>lupa-server</finalName>
+    <plugins>
+      <!-- The server carries the agent, to connect programs running on its own machine from the web screen. -->
+      <plugin>
+        <!-- the Python part of the agent as one file, handed to Python programs that are already running -->
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-antrun-plugin</artifactId>
+        <version>3.1.0</version>
+        <executions>
+          <execution>
+            <id>python-part</id>
+            <phase>generate-resources</phase>
+            <goals><goal>run</goal></goals>
+            <configuration>
+              <target xmlns:unless="ant:unless">
+                <available file="${python.agent.dir}/lupa_agent" type="dir" property="python.agent.present"/>
+                <echo level="warning" message="lupa-agent-python not found at ${python.agent.dir}; packing an empty lupa-agent-python.zip (set -Dpython.agent.dir)" unless:set="python.agent.present"/>
+                <zip destfile="${project.build.outputDirectory}/dev/lupa/server/agent/lupa-agent-python.zip" whenempty="create">
+                  <fileset dir="${python.agent.dir}" erroronmissingdir="false" includes="lupa_agent/**" excludes="lupa_agent/boot/**,**/__pycache__/**"/>
+                </zip>
+              </target>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-dependency-plugin</artifactId>
+        <version>3.6.1</version>
+        <executions>
+          <execution>
+            <id>bundle-agent</id>
+            <phase>prepare-package</phase>
+            <goals>
+              <goal>copy</goal>
+            </goals>
+            <configuration>
+              <artifactItems>
+                <artifactItem>
+                  <groupId>dev.lupa</groupId>
+                  <artifactId>lupa-agent</artifactId>
+                  <version>${project.version}</version>
+                  <outputDirectory>${project.build.outputDirectory}/dev/lupa/server/agent</outputDirectory>
+                  <destFileName>lupa-agent.jar</destFileName>
+                </artifactItem>
+              </artifactItems>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <version>3.2.5</version>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-shade-plugin</artifactId>
+        <version>3.6.0</version>
+        <executions>
+          <execution>
+            <phase>package</phase>
+            <goals>
+              <goal>shade</goal>
+            </goals>
+            <configuration>
+              <createDependencyReducedPom>false</createDependencyReducedPom>
+              <transformers>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
+                  <mainClass>dev.lupa.server.LupaServer</mainClass>
+                </transformer>
+              </transformers>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
+</project>
