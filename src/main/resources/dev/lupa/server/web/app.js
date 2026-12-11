@@ -10,7 +10,7 @@ let cls = null;                        // the open class: { name, source, outlin
 let sel = null;                        // selected lines: { from, to }
 let runs = [], runsFor = null, runId = null, runMode = "path";
 let whose = "mine", drawerTab = "instances", searchTimer = null, dragging = false, painted = "";
-const reqs = { app: "", status: "", method: "", q: "", list: [], info: null, open: null, loaded: false, failure: "", waiting: false };
+const reqs = { app: "", status: "", method: "", q: "", within: "", page: 0, tab: "request", frame: 0, list: [], info: null, open: null, loaded: false, failure: "" };
 const all = { whose: "everyone", state: "", cls: "", by: "", search: "", shown: 40, picked: new Set() };
 
 const $ = (id) => document.getElementById(id);
@@ -300,7 +300,7 @@ async function refresh() {
 // Draws the current view again, but only when what it shows has changed, so that a refresh every
 // few seconds does not disturb a selection or a field being typed in.
 function paint(force) {
-  const signature = JSON.stringify([view, currentApp(), reqs.list.length, reqs.list[0] && reqs.list[0].id, reqs.status, reqs.method, reqs.open && reqs.open.id, reqs.info && [reqs.info.capturing, reqs.info.count], reqs.failure, apps.length, connecting() && [found, way, place, joining], whose, runMode, runId, runs.length, all.whose, all.state, all.cls, all.by, all.search, all.shown, [...all.picked],
+  const signature = JSON.stringify([view, currentApp(), reqs.list.length, reqs.list[0] && reqs.list[0].id, reqs.status, reqs.method, reqs.within, reqs.page, reqs.tab, reqs.frame, reqs.level, reqs.open && reqs.open.id, reqs.info && [reqs.info.capturing, reqs.info.count], reqs.failure, apps.length, connecting() && [found, way, place, joining], whose, runMode, runId, runs.length, all.whose, all.state, all.cls, all.by, all.search, all.shown, [...all.picked],
     sel && [sel.from, sel.to], cls && [cls.name, Boolean(cls.source), Boolean(cls.outline)], appProbes().map((probe) => [probe.id, probe.hits, state(probe).key, left(probe)])]);
   if (signature === painted && !force) { return; }
   painted = signature;
@@ -592,7 +592,7 @@ function connectView() {
   const there = "Inside a container this machine is not 127.0.0.1: use the server's address as the container sees it. ";
   let note = current[2], text;
   if (current[0] === "starter") {
-    text = "<dependency>\n  <groupId>dev.lupa</groupId>\n  <artifactId>lupa-spring-boot-starter</artifactId>\n  <version>0.26.1</version>\n</dependency>\n\nlupa.server=" + address + "\nlupa.key=" + key;
+    text = "<dependency>\n  <groupId>dev.lupa</groupId>\n  <artifactId>lupa-spring-boot-starter</artifactId>\n  <version>0.18.0</version>\n</dependency>\n\nlupa.server=" + address + "\nlupa.key=" + key;
   } else if (current[0] === "env") {
     text = "LUPA_SERVER=" + address + "\nLUPA_APP=my-app\nLUPA_AGENT_KEY=" + key + "\n\n./lupa-agent/lupa run -- java -jar my-app.jar";
   } else if (place === "docker") {
@@ -910,6 +910,15 @@ function chipFor(name, value, extra) {
   return chip;
 }
 
+// While the mouse is down only the highlight moves: the lines are not drawn again and nothing is
+// inserted between them, so the line under the pointer never shifts. The form for the watch appears on release.
+function markSelection() {
+  for (const row of document.querySelectorAll(".crow[data-n]")) {
+    const n = Number(row.dataset.n);
+    row.classList.toggle("sel", Boolean(sel) && n >= sel.from && n <= sel.to);
+  }
+}
+
 function codeBox(probe, run) {
   const box = el("div", "codebox");
   const lines = codeLines();
@@ -928,16 +937,17 @@ function codeBox(probe, run) {
     const num = el("span", "num", n);
     // The whole line is the handle: press on it to select it, drag over others or shift-click to make a block.
     row.title = "Click to watch this line; drag or shift-click to watch a block";
+    row.dataset.n = String(n);
     row.addEventListener("mousedown", (event) => {
       if (event.button !== 0 || event.target.closest("button")) { return; }
       event.preventDefault();
       const when = sel ? sel.when : "";
       sel = event.shiftKey && sel ? { from: Math.min(sel.from, n), to: Math.max(sel.to, n), when: when } : { from: n, to: n, anchor: n };
       dragging = !event.shiftKey;
-      paint(true);
+      paint(true); // a form from an earlier selection is removed here, before the pointer moves on
     });
     row.addEventListener("mouseenter", () => {
-      if (dragging && sel) { const anchor = sel.anchor || sel.from; if (sel.from !== Math.min(anchor, n) || sel.to !== Math.max(anchor, n)) { sel = { from: Math.min(anchor, n), to: Math.max(anchor, n), anchor: anchor }; paint(true); } }
+      if (dragging && sel) { const anchor = sel.anchor || sel.from; if (sel.from !== Math.min(anchor, n) || sel.to !== Math.max(anchor, n)) { sel = { from: Math.min(anchor, n), to: Math.max(anchor, n), anchor: anchor }; markSelection(); } }
     });
     const chips = el("span", "chips");
     let under = null, underClass = "";
@@ -1006,7 +1016,7 @@ function codeBox(probe, run) {
     row.append(gut, num, text, chips);
     box.appendChild(row);
     if (under) { box.appendChild(underRow(under, underClass, run && run.kind === "blk" && n < pathLast)); }
-    if (sel && n === sel.to) { box.appendChild(underRow(lineControl(), "", false)); }
+    if (sel && n === sel.to && !dragging) { box.appendChild(underRow(lineControl(), "", false)); }
   }
   return box;
 }
@@ -1237,14 +1247,19 @@ function allList() {
 
 // ---- requests ----
 
+const PAGE = 50;
+const DAY_MS = 86400000;
+
 async function loadRequests() {
   const app = currentApp();
   if (!app) { return; }
-  if (reqs.app !== app) { Object.assign(reqs, { app: app, list: [], info: null, open: null, loaded: false, failure: "" }); }
-  const query = "app=" + encodeURIComponent(app) + "&limit=200" + (reqs.status ? "&status=" + reqs.status : "") + (reqs.method ? "&method=" + reqs.method : "") + (reqs.q ? "&q=" + encodeURIComponent(reqs.q) : "");
+  if (reqs.app !== app) { Object.assign(reqs, { app: app, frame: 0, list: [], info: null, open: null, loaded: false, failure: "", page: 0, within: "" }); }
+  const since = reqs.within ? "&since=" + encodeURIComponent(new Date(Date.now() - Number(reqs.within)).toISOString()) : "";
+  const query = "app=" + encodeURIComponent(app) + "&limit=500" + (reqs.status ? "&status=" + reqs.status : "") + (reqs.method ? "&method=" + reqs.method : "") + (reqs.q ? "&q=" + encodeURIComponent(reqs.q) : "") + since;
   try {
     reqs.info = await api("/requests/settings?app=" + encodeURIComponent(app));
     reqs.list = await api("/requests?" + query);
+    try { rp.targets = await api("/replay/targets?app=" + encodeURIComponent(app)); } catch (ignored) { rp.targets = null; }
     reqs.failure = "";
   } catch (failure) {
     reqs.failure = failure.status === 403 ? "You are not allowed to see this application's requests." : failure.status === 404 ? "This server does not keep requests." : "Could not load the requests: " + failure.message;
@@ -1253,64 +1268,315 @@ async function loadRequests() {
 }
 
 async function openRequest(summary) {
-  try { reqs.open = await api("/requests/" + encodeURIComponent(summary.id)); } catch (failure) { reqs.open = null; reqs.failure = "Could not open the request: " + failure.message; }
+  try { reqs.open = await api("/requests/" + encodeURIComponent(summary.id)); reqs.tab = "request"; } catch (failure) { reqs.open = null; reqs.failure = "Could not open the request: " + failure.message; }
   paint(true);
 }
 
 function statusClass(request) { return request.error || request.status >= 500 ? "err" : request.status >= 400 ? "mth" : "off"; }
 
+function ago(iso) {
+  const seconds = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (seconds < 60) { return "just now"; }
+  if (seconds < 3600) { return Math.floor(seconds / 60) + " min ago"; }
+  if (seconds < 86400) { return Math.floor(seconds / 3600) + " h ago"; }
+  return Math.floor(seconds / 86400) + " d ago";
+}
+
+function inDays(iso, days) {
+  const left = new Date(iso).getTime() + days * DAY_MS - Date.now();
+  if (left <= 0) { return "expiring"; }
+  if (left < 3600000) { return "in " + Math.max(1, Math.round(left / 60000)) + " min"; }
+  if (left < DAY_MS) { return "in " + Math.round(left / 3600000) + " h"; }
+  return "in " + Math.round(left / DAY_MS) + " days";
+}
+
+const keptUntil = (request) => new Date(new Date(request.received || request.time).getTime() + (reqs.info ? reqs.info.days : 5) * DAY_MS);
+const dayLabel = (iso) => new Date(iso).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+const dateTime = (date) => date.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }) + ", " + date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+
+// ---- sending requests again to a test environment
+const rp = { confirm: "", targets: [], target: "", result: null, busy: false, check: null, days: 5, form: { name: "", url: "", token: "", allowChanges: false, testEnvironment: false }, showForm: false, error: "" };
+
+const OUTCOMES = {
+  exact: ["Exact", "ok"], diverged: ["Diverged", "warn"], notReproduced: ["Could not reproduce", "ok"],
+  unreachable: ["Target did not answer", "err"], blocked: ["Not sent", "warn"]
+};
+
+function targetPicker() {
+  const select = el("select");
+  select.setAttribute("aria-label", "Test environment");
+  for (const target of rp.targets) {
+    const option = el("option", null, target.name + "  " + target.url);
+    option.value = target.id;
+    select.appendChild(option);
+  }
+  if (!rp.targets.some((target) => target.id === rp.target)) { rp.target = rp.targets[0] ? rp.targets[0].id : ""; }
+  select.value = rp.target;
+  select.addEventListener("change", () => { rp.target = select.value; });
+  return select;
+}
+
+function noTargets() {
+  const box = el("div", "note");
+  box.textContent = me.allApplications && me.write
+    ? "No test environment is listed for this application yet. Add one below; requests are only ever sent to places on this list."
+    : "No test environment is listed for this application yet. An administrator adds one; requests are only ever sent to places on that list.";
+  return box;
+}
+
+function replayPanel(request) {
+  const panel = el("section", "panel rreplay");
+  const head = el("div", "rreplayhead");
+  head.append(el("b", null, "Send this request again"), el("span", "muted", "To a test environment from the list, never to production. Hidden values are sent as ***."));
+  panel.appendChild(head);
+  if (rp.targets === null) { panel.appendChild(el("div", "note", "This server does not replay requests.")); return panel; }
+  if (rp.targets.length === 0) { panel.append(noTargets(), targetsAdmin()); return panel; }
+  const row = el("div", "rreplayrow");
+  const go = button("primary small", rp.busy ? "Sending..." : "Send again", async () => {
+    rp.busy = true; rp.result = null; rp.error = ""; paint(true);
+    try { rp.result = await send("/replay", "POST", { request: request.id, target: rp.target, confirmWrites: rp.confirm === request.id }); } catch (failure) { rp.error = failure.message; }
+    rp.busy = false; paint(true);
+  });
+  go.disabled = rp.busy || !me.write;
+  row.append(targetPicker(), go);
+  panel.appendChild(row);
+  if (rp.error) { panel.appendChild(el("div", "rerror", rp.error)); }
+  if (rp.result && rp.result.request === request.id) {
+    panel.appendChild(replayResult(rp.result));
+    if (rp.result.writes) {
+      const again = button("small", "Send anyway, I know it changes data there", async () => {
+        rp.confirm = request.id; rp.busy = true; paint(true);
+        try { rp.result = await send("/replay", "POST", { request: request.id, target: rp.target, confirmWrites: true }); } catch (failure) { rp.error = failure.message; }
+        rp.busy = false; rp.confirm = ""; paint(true);
+      });
+      again.disabled = !me.write;
+      panel.appendChild(again);
+    }
+  }
+  panel.appendChild(targetsAdmin());
+  return panel;
+}
+
+function replayResult(result) {
+  const box = el("div", "rresult");
+  const [label, tone] = OUTCOMES[result.outcome] || [result.outcome, ""];
+  const top = el("div", "rresulttop");
+  top.append(badge(label, tone), el("span", null, result.note || ""));
+  box.appendChild(top);
+  if (result.nowStatus !== undefined) {
+    const facts = el("div", "rstrip");
+    for (const [name, value] of [["Status then", String(result.wasStatus)], ["Status now", String(result.nowStatus)], ["Took", result.ms + " ms"], ["Target", result.target]]) {
+      const item = el("div"); item.append(el("small", "muted", name), el("b", "mono", value)); facts.appendChild(item);
+    }
+    box.appendChild(facts);
+    if (result.caution) { box.appendChild(el("div", "note", result.caution)); }
+    if (result.nowBody) {
+      const body = el("pre", "stackbox"); body.textContent = prettyBody(result.nowBody);
+      box.append(el("div", "rbodyhead", "Answer now"), body);
+    }
+  }
+  return box;
+}
+
+function targetsAdmin() {
+  const wrap = el("div", "rtargets");
+  if (!(me.allApplications && me.write)) { return wrap; }
+  const header = el("div", "rreplayhead");
+  header.append(el("b", null, "Test environments for " + currentApp()), button("small", rp.showForm ? "Close" : "Add one", () => { rp.showForm = !rp.showForm; paint(true); }));
+  wrap.appendChild(header);
+  for (const target of rp.targets || []) {
+    const line = el("div", "rtarget");
+    line.append(el("b", null, target.name), el("span", "mono muted", target.url + (target.allowChanges ? "  can receive changes" : "  reads only")),
+      button("small", "Remove", async () => { try { await send("/replay/targets/remove", "POST", { app: currentApp(), id: target.id }); } catch (failure) { rp.error = failure.message; } await loadRequests(); paint(true); }));
+    wrap.appendChild(line);
+  }
+  if (rp.showForm) {
+    const form = el("div", "rform");
+    const field = (label, key, type, hint) => {
+      const input = el("input"); input.type = type || "text"; input.value = rp.form[key]; input.placeholder = hint || "";
+      input.addEventListener("input", () => { rp.form[key] = input.value; });
+      const row = el("label"); row.append(el("span", null, label), input); form.appendChild(row);
+    };
+    const check = (label, key) => {
+      const input = el("input"); input.type = "checkbox"; input.checked = rp.form[key];
+      input.addEventListener("change", () => { rp.form[key] = input.checked; });
+      const row = el("label", "rcheck"); row.append(input, el("span", null, label)); form.appendChild(row);
+    };
+    field("Name", "name", "text", "staging");
+    field("Address", "url", "text", "https://orders-test.internal:8080");
+    field("Token the test environment expects (optional)", "token", "password");
+    check("This is a test environment, not production", "testEnvironment");
+    check("It has its own test data, so POST, PUT and DELETE may be sent to it", "allowChanges");
+    const save = button("primary small", "Add test environment", async () => {
+      try { await send("/replay/targets", "POST", Object.assign({ app: currentApp() }, rp.form)); rp.showForm = false; rp.form = { name: "", url: "", token: "", allowChanges: false, testEnvironment: false }; rp.error = ""; } catch (failure) { rp.error = failure.message; }
+      await loadRequests(); paint(true);
+    });
+    form.appendChild(save);
+    wrap.appendChild(form);
+  }
+  return wrap;
+}
+
+function limitsPanel(info) {
+  const panel = el("div", "rfacts");
+  const number = (value, label, min, max) => { const input = el("input"); input.type = "number"; input.min = String(min); input.max = String(max); input.value = String(value); input.setAttribute("aria-label", label); return input; };
+  const slow = number(info.slowMs || 800, "Slow from milliseconds", 1, 600000);
+  const space = number(info.maxMb || 2048, "Megabytes this application may use", 1, 102400);
+  const saveMore = button("small", "Save", async () => {
+    saveMore.disabled = true;
+    try { await send("/requests/settings", "POST", { app: currentApp(), slowMs: Number(slow.value), maxMb: Number(space.value) }); reqs.failure = ""; } catch (failure) { reqs.failure = failure.message; }
+    await loadRequests(); paint(true);
+  });
+  saveMore.disabled = !me.write;
+  const more = el("span", "keep");
+  more.append(el("label", null, "Slow from"), slow, el("span", null, "ms. Use at most"), space, el("span", null, "MB (" + Math.round((info.usedKb || 0) / 1024 * 10) / 10 + " used). Picked requests stay."), saveMore);
+  panel.appendChild(more);
+  const limit = el("input"); limit.type = "number"; limit.min = "1"; limit.max = "10000"; limit.value = String(info.perMinute || 60);
+  limit.setAttribute("aria-label", "Requests stored per minute");
+  const save = button("small", "Save", async () => {
+    save.disabled = true;
+    try { await send("/requests/settings", "POST", { app: currentApp(), perMinute: Number(limit.value) }); reqs.failure = ""; } catch (failure) { reqs.failure = failure.message; }
+    await loadRequests(); paint(true);
+  });
+  save.disabled = !me.write;
+  const keep = el("span", "keep");
+  keep.append(el("label", null, "Store at most"), limit, el("span", null, "requests a minute from this application; the rest are counted and dropped"), save);
+  panel.appendChild(keep);
+  return panel;
+}
+
+function checkPanel() {
+  const panel = el("section", "panel rreplay");
+  const head = el("div", "rreplayhead");
+  head.append(el("b", null, "Check a fix against real failures"), el("span", "muted", "Sends every request that ended in an exception again to a test environment and counts what is fixed."));
+  panel.appendChild(head);
+  if (rp.targets === null) { return el("div"); }
+  if (rp.targets.length === 0) { panel.append(noTargets(), targetsAdmin()); return panel; }
+  const row = el("div", "rreplayrow");
+  const days = el("input"); days.type = "number"; days.min = "1"; days.max = "14"; days.value = String(rp.days);
+  days.setAttribute("aria-label", "Days back");
+  days.addEventListener("input", () => { rp.days = Number(days.value) || 5; });
+  const running = rp.check && rp.check.state === "running";
+  const go = button("primary small", running ? "Checking..." : "Check", async () => {
+    rp.error = "";
+    try { rp.check = await send("/replay/check", "POST", { app: currentApp(), target: rp.target, days: rp.days }); pollCheck(); } catch (failure) { rp.error = failure.message; }
+    paint(true);
+  });
+  go.disabled = running || !me.write;
+  row.append(targetPicker(), el("span", null, "failures of the last"), days, el("span", null, "days"), go);
+  panel.appendChild(row);
+  if (rp.error) { panel.appendChild(el("div", "rerror", rp.error)); }
+  if (rp.check && rp.check.app === currentApp()) { panel.appendChild(checkResult(rp.check)); }
+  return panel;
+}
+
+function pollCheck() {
+  const id = rp.check && rp.check.id;
+  const tick = async () => {
+    if (!rp.check || rp.check.id !== id) { return; }
+    try { rp.check = await api("/replay/check/" + id); } catch (ignored) { return; }
+    paint(true);
+    if (rp.check.state === "running") { setTimeout(tick, 1000); }
+  };
+  setTimeout(tick, 800);
+}
+
+function checkResult(check) {
+  const box = el("div", "rresult");
+  const total = check.total || 0;
+  const top = el("div", "rresulttop");
+  top.append(el("b", null, check.state === "running" ? "Checked " + check.done + " of " + total + "..." : check.state === "failed" ? "The check failed. " + (check.note || "") : total === 0 ? "No request ended in an exception in these days." : "Of " + total + " that threw an exception in the last " + check.days + " days:"));
+  box.appendChild(top);
+  if (total > 0) {
+    const facts = el("div", "rstrip");
+    for (const [name, value, tone] of [["Fixed", check.fixed, "ok"], ["Still wrong", check.stillWrong, "err"], ["Diverged", check.diverged, "warn"], ["Could not check", check.couldNotCheck, ""]]) {
+      const item = el("div"); const number = el("b", "mono", String(value)); item.append(el("small", "muted", name), number); facts.appendChild(item);
+    }
+    box.appendChild(facts);
+    for (const result of check.results || []) {
+      const [label, tone] = OUTCOMES[result.outcome] || [result.outcome, ""];
+      const line = el("div", "rtarget");
+      line.append(badge(label, tone), el("b", "mono", result.method + " " + result.path), el("span", "muted", result.note || ""));
+      box.appendChild(line);
+    }
+  }
+  return box;
+}
+
+function badge(text, tone) { return el("span", "rbadge" + (tone ? " " + tone : ""), text); }
+
 function requestsView() {
   if (reqs.open) { return requestDetail(reqs.open); }
-  const page = el("div", "all");
-  const filters = el("aside", "panel filters");
-  const choose = (field, value, label) => {
-    const row = button("frow", null, () => { reqs[field] = reqs[field] === value ? "" : value; loadRequests().then(() => paint(true)); });
-    row.setAttribute("aria-pressed", String(reqs[field] === value));
-    row.appendChild(el("span", "grow", label));
-    return row;
-  };
-  filters.append(el("h4", null, "Result"), choose("status", "error", "Ended in an exception"), choose("status", "5xx", "Server error, 500 and up"), choose("status", "4xx", "Client error, 400 to 499"), choose("status", "ok", "Worked"),
-    el("h4", null, "Method"), choose("method", "GET", "GET"), choose("method", "POST", "POST"), choose("method", "PUT", "PUT"), choose("method", "DELETE", "DELETE"));
-  const list = el("section", "panel list");
-  const head = el("div", "head");
+  const page = el("div", "rpage");
   const info = reqs.info;
-  head.append(el("h1", null, "Requests in " + currentApp()),
-    el("span", null, info ? plural(info.count, "request") + ", " + info.failed.toLocaleString() + " failed, kept " + info.days + " days" : ""));
-  list.appendChild(head);
+  const head = el("div", "rhead");
+  const title = el("div");
+  title.append(el("h1", null, "Requests"), el("span", "muted", "What clients sent to " + currentApp() + ". Stored by default, so you can open them and see what went wrong."));
+  head.appendChild(title);
+  page.appendChild(head);
   if (info) {
-    const banner = el("div", "linectl");
-    banner.appendChild(el("span", null, info.capturing
-      ? "Requests are stored for this application. Passwords, tokens, cookies and keys are never kept. Request bodies are not stored."
-      : "Storing is stopped for this application. What was stored stays until it is " + info.days + " days old."));
-    const toggle = button("small", info.capturing ? "Stop storing" : "Start storing", async () => {
+    const banner = el("div", "rbanner" + (info.capturing ? "" : " off"));
+    banner.appendChild(el("b", null, info.capturing ? "Requests are stored for this app" : "Requests are not stored right now"));
+    banner.appendChild(el("span", "muted", info.capturing ? "Passwords, tokens, cookies and keys are never kept. Bodies are kept only when the application turns that on (lupa.capture.bodies), and then with sensitive values hidden." : "Older requests stay until their date. Start storing and new requests show up here."));
+    const toggle = button(info.capturing ? "small" : "primary small", info.capturing ? "Stop storing" : "Start storing requests", async () => {
       toggle.disabled = true;
       try { reqs.info = await send("/requests/settings", "POST", { app: currentApp(), capture: !info.capturing }); } catch (failure) { reqs.failure = failure.message; }
       paint(true);
     });
     toggle.disabled = !me.write;
     banner.appendChild(toggle);
+    page.appendChild(banner);
+    const facts = el("div", "rfacts");
+    const oldest = info.oldestReceived ? new Date(new Date(info.oldestReceived).getTime() + info.days * DAY_MS) : null;
+    facts.append(el("span", null, plural(info.count, "request") + " stored, kept " + info.days + " days" + (oldest ? ", the oldest expire " + dateTime(oldest) : "") + ". Expired requests are deleted."));
     if (me.allApplications && me.write) {
       const days = el("input");
-      days.type = "number"; days.min = "1"; days.max = "14"; days.value = String(info.days); days.style.width = "64px";
+      days.type = "number"; days.min = "1"; days.max = "14"; days.value = String(info.days);
       days.setAttribute("aria-label", "Days to keep requests");
       const save = button("small", "Save", async () => {
         save.disabled = true;
         try { await send("/requests/settings", "POST", { days: Number(days.value) }); reqs.failure = ""; } catch (failure) { reqs.failure = failure.message; }
         await loadRequests(); paint(true);
       });
-      banner.append(el("span", null, "Keep for (days, all applications):"), days, save);
+      const keep = el("span", "keep");
+      keep.append(el("label", null, "Keep for"), days, el("span", null, "days, all applications"), save);
+      facts.appendChild(keep);
     }
-    list.appendChild(banner);
+    page.appendChild(facts);
+    if (info.count > 0) { page.appendChild(checkPanel()); }
+    page.appendChild(limitsPanel(info));
   }
+  const body = el("div", "all");
+  const filters = el("aside", "panel filters");
+  const row = (field, value, label, count) => {
+    const item = button("frow", null, () => { reqs[field] = reqs[field] === value ? "" : value; reqs.page = 0; loadRequests().then(() => paint(true)); });
+    item.setAttribute("aria-pressed", String(reqs[field] === value));
+    item.append(el("span", "grow", label), count === undefined ? el("span") : el("em", null, Number(count).toLocaleString()));
+    return item;
+  };
+  filters.append(el("h4", null, "Time"),
+    row("within", String(3600000), "Last hour", info && info.lastHour), row("within", String(DAY_MS), "Last 24 hours", info && info.lastDay), row("within", "", "Everything kept", info && info.count),
+    el("h4", null, "Status"),
+    row("status", "ok", "2xx and 3xx", info && info.ok), row("status", "4xx", "4xx", info && info.clientErrors), row("status", "5xx", "5xx", info && info.serverErrors),
+    el("h4", null, "Why it deserves a look"),
+    row("status", "error", "Ended in an exception", info && info.exceptions),
+    row("status", "slow", "Slow, over " + (info ? info.slowMs : 800) + " ms", info && info.slow),
+    row("status", "picked", "Picked, kept longer", info && info.picked),
+    el("h4", null, "Method"), row("method", "GET", "GET"), row("method", "POST", "POST"), row("method", "PUT", "PUT"), row("method", "DELETE", "DELETE"));
+  if (reqs.status || reqs.method || reqs.q || reqs.within) {
+    filters.appendChild(button("small", "Clear filters", () => { Object.assign(reqs, { status: "", method: "", q: "", within: "", page: 0 }); loadRequests().then(() => paint(true)); }));
+  }
+  const list = el("section", "panel list");
   const tools = el("div", "tools");
   const search = el("input");
   search.type = "search"; search.placeholder = "Search the address, for example /orders"; search.value = reqs.q;
   search.setAttribute("aria-label", "Search requests");
   let waiting = null;
-  search.addEventListener("input", () => { clearTimeout(waiting); waiting = setTimeout(() => { reqs.q = search.value.trim(); loadRequests().then(() => fill()); }, 300); });
+  search.addEventListener("input", () => { clearTimeout(waiting); waiting = setTimeout(() => { reqs.q = search.value.trim(); reqs.page = 0; loadRequests().then(() => fill()); }, 300); });
   tools.appendChild(search);
   list.append(tools, requestList());
-  page.append(filters, list);
+  body.append(filters, list);
+  page.appendChild(body);
   return page;
 }
 
@@ -1319,58 +1585,240 @@ function requestList() {
   box.id = "req-list";
   if (reqs.failure) { box.appendChild(el("div", "empty bad", reqs.failure)); return box; }
   if (reqs.list.length === 0) {
-    box.appendChild(el("div", "empty", !reqs.loaded ? "Loading…" : reqs.status || reqs.method || reqs.q ? "No request matches. Clear a filter on the left, or search for something else."
-      : reqs.info && !reqs.info.capturing ? "Storing is stopped, and nothing was stored." : "Waiting for the first request. Use the application and it appears here by itself."));
+    const filtered = reqs.status || reqs.method || reqs.q || reqs.within;
+    if (filtered) {
+      box.appendChild(el("div", "empty", "No request matches these filters. " + (reqs.info ? plural(reqs.info.count, "stored request") + " are hidden by them." : "")));
+      box.appendChild(button("primary small", "Clear filters", () => { Object.assign(reqs, { status: "", method: "", q: "", within: "", page: 0 }); loadRequests().then(() => paint(true)); }));
+    } else if (!reqs.loaded) {
+      box.appendChild(el("div", "empty", "Loading…"));
+    } else if (reqs.info && !reqs.info.capturing) {
+      box.appendChild(el("div", "empty", "Requests are not stored right now, and nothing was stored before."));
+    } else {
+      box.appendChild(el("div", "empty", "Waiting for the first request. " + currentApp() + " is connected and Lupa is ready. As soon as a client calls it, the request is stored and shows up here within a few seconds."));
+      const sample = el("pre", "stackbox");
+      sample.textContent = "curl http://<address of " + currentApp() + ">/<any endpoint>";
+      box.appendChild(sample);
+    }
     return box;
   }
+  const pages = Math.ceil(reqs.list.length / PAGE);
+  reqs.page = Math.min(reqs.page || 0, pages - 1);
+  const shown = reqs.list.slice(reqs.page * PAGE, reqs.page * PAGE + PAGE);
   const header = el("div", "arow head rrow");
-  header.append(el("span", null, "Time"), el("span", null, "Request"), el("span", null, "Status"), el("span", null, "Took"));
+  header.append(el("span", null, "Time"), el("span", null, "Request"), el("span", null, "Status"), el("span", null, "Duration"), el("span", null, "Request id"), el("span", null, "Kept until"));
   box.appendChild(header);
-  for (const request of reqs.list) {
+  let day = "";
+  for (const request of shown) {
+    const label = dayLabel(request.time);
+    if (label !== day) {
+      day = label;
+      const same = reqs.list.filter((other) => dayLabel(other.time) === label).length;
+      const today = label === dayLabel(new Date().toISOString());
+      const group = el("div", "rday");
+      group.append(el("b", null, today ? "Today" : label), el("span", "muted", today ? label + ", " + plural(same, "request") : plural(same, "request")));
+      box.appendChild(group);
+    }
     const row = el("div", "arow rrow");
     row.tabIndex = 0;
     const open = () => openRequest(request);
     row.addEventListener("click", open);
     row.addEventListener("keydown", (event) => { if (event.key === "Enter") { open(); } });
+    const when = el("span");
+    when.append(el("b", "mono", clock(request.time)), el("small", "muted", ago(request.time)));
     const what = el("span", "t");
-    what.append(el("b", null, request.method + " "), request.path + (request.query ? "?" + request.query : ""));
-    if (request.error) { what.appendChild(el("small", "bad", shortClass(request.error) + ": " + (request.errorMessage || ""))); }
+    what.appendChild(el("span", "mono", request.method + " " + request.path + (request.query ? "?" + request.query : "")));
+    const tags = el("span", "tags");
+    if (request.error) { tags.appendChild(badge(shortClass(request.error), "err")); }
+    if (request.status >= 500) { tags.appendChild(badge("Status 5xx", "err")); }
+    if (request.slow) { tags.appendChild(badge("Slow", "warn")); }
+    if (request.picked) { tags.appendChild(badge("Picked", "ok")); }
+    if (tags.childNodes.length) { what.appendChild(tags); }
+    if (request.errorMessage) { what.appendChild(el("small", "bad", request.errorMessage)); }
     const status = el("span", "st");
-    status.append(el("i", "dot " + statusClass(request)), String(request.status || "-"));
-    row.append(el("span", "mono muted", clock(request.time)), what, status, el("span", "mono muted", request.ms.toLocaleString() + " ms"));
+    status.append(el("b", "mono", String(request.status || "-")), badge(request.error || request.status >= 500 ? "ERR" : request.status >= 400 ? "WARN" : "OK", request.error || request.status >= 500 ? "err" : request.status >= 400 ? "warn" : "ok"));
+    const until = keptUntil(request);
+    const keep = el("span");
+    keep.append(el("span", null, dateTime(until)), el("small", "muted", inDays(until.toISOString(), 0)));
+    row.append(when, what, status, el("span", "mono muted", request.ms.toLocaleString() + " ms"), el("span", "mono muted", request.id.split(".").pop()), keep);
     box.appendChild(row);
   }
-  if (reqs.list.length >= 200) { box.appendChild(el("div", "empty", "Showing the newest 200. Filter or search to narrow it down.")); }
+  const foot = el("div", "foot");
+  foot.appendChild(el("span", null, (reqs.page * PAGE + 1) + " to " + (reqs.page * PAGE + shown.length) + " of " + reqs.list.length.toLocaleString() + (reqs.list.length >= 500 ? " newest. Filter to narrow it down." : "")));
+  if (pages > 1) {
+    const previous = button("small", "Previous", () => { reqs.page--; paint(true); });
+    previous.disabled = reqs.page === 0;
+    const next = button("small", "Next", () => { reqs.page++; paint(true); });
+    next.disabled = reqs.page >= pages - 1;
+    foot.append(previous, el("span", "muted", "Page " + (reqs.page + 1) + " of " + pages), next);
+  }
+  box.appendChild(foot);
+  return box;
+}
+
+function prettyBody(text) {
+  try { return JSON.stringify(JSON.parse(text), null, 2); } catch (ignored) { return text; }
+}
+
+function logLines(lines) {
+  const box = el("div", "stack");
+  box.id = "rlogs";
+  const level = reqs.level || "ALL", word = (reqs.logq || "").toLowerCase();
+  for (const line of lines) {
+    if ((level !== "ALL" && line.level !== level) || (word && !(line.text + " " + line.logger).toLowerCase().includes(word))) { continue; }
+    const row = el("div", "rlog " + line.level.toLowerCase());
+    row.append(el("span", "mono muted", "+" + line.ms + " ms"), el("b", "mono lv", line.level), el("span", "mono", shortClass(line.logger) + "  " + line.text));
+    box.appendChild(row);
+  }
   return box;
 }
 
 function requestDetail(request) {
-  const page = el("div", "all");
-  const panel = el("section", "panel list");
-  const head = el("div", "head");
-  head.append(button("small", "Back to requests", () => { reqs.open = null; paint(true); }), el("h1", null, request.method + " " + request.path));
-  panel.appendChild(head);
-  const facts = el("div", "stack");
-  const fact = (label, value) => { const row = el("div", "dline c-fact"); row.append(el("span", "muted", label), el("span", "mono", value)); facts.appendChild(row); };
-  fact("Result", request.status + (request.error ? ", ended in " + request.error : ""));
-  fact("Time", new Date(request.time).toLocaleString() + ", took " + request.ms.toLocaleString() + " ms");
-  fact("Query", request.query || "none");
-  fact("Instance", request.host + ", application " + request.app);
-  fact("Request id", request.id);
-  panel.appendChild(facts);
+  const page = el("div", "rpage");
+  const crumbs = el("div", "crumbs muted");
+  crumbs.append(el("span", null, currentApp()), " › ", button("link", "Requests", () => { reqs.open = null; paint(true); }), " › ", el("b", null, request.id.split(".").pop()));
+  page.appendChild(crumbs);
+  const index = reqs.list.findIndex((other) => other.id === request.id);
+  const head = el("div", "rhead");
+  const title = el("div");
+  title.append(el("h1", null, request.method + " " + request.path));
+  head.appendChild(title);
+  const nav = el("div", "rnav");
+  const go2 = (target) => { if (target) { openRequest(target); } };
+  const newer = button("small", "Newer", () => go2(reqs.list[index - 1])); newer.disabled = index <= 0;
+  const older = button("small", "Older", () => go2(reqs.list[index + 1])); older.disabled = index < 0 || index >= reqs.list.length - 1;
+  const pick = button("small", request.picked ? "Unpick" : "Pick, keep it longer", async () => {
+    try { reqs.open = await send("/requests/pick", "POST", { id: request.id, picked: !request.picked }); reqs.failure = ""; } catch (failure) { reqs.failure = failure.message; }
+    await loadRequests(); paint(true);
+  });
+  pick.disabled = !me.write;
+  nav.append(pick, newer, older, button("small", "Back to requests", () => { reqs.open = null; paint(true); }));
+  head.appendChild(nav);
+  page.appendChild(head);
+
+  const failed = request.error || request.status >= 500;
+  const strip = el("div", "rstrip");
+  const fact = (label, value, extra) => { const item = el("div"); item.append(el("small", "muted", label), extra || el("b", "mono", value)); strip.appendChild(item); };
+  const stat = el("b", "mono", String(request.status)); stat.appendChild(badge(failed ? "ERR" : request.status >= 400 ? "WARN" : "OK", failed ? "err" : request.status >= 400 ? "warn" : "ok"));
+  fact("Status", "", stat);
+  fact("Duration", request.ms.toLocaleString() + " ms");
+  fact("Received", new Date(request.time).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }));
+  fact("Request id", request.id.split(".").pop());
+  fact("Instance", request.host);
+  fact("Kept until", request.picked ? "Until you unpick it" : dateTime(keptUntil(request)));
+  page.appendChild(strip);
+  if (request.method) { page.appendChild(replayPanel(request)); }
+
+  const card = el("section", "panel list");
   if (request.error) {
-    panel.appendChild(ptitle("What went wrong"));
-    panel.appendChild(el("div", "vals err msg", request.errorMessage || request.error));
+    const banner = el("div", "rerror");
+    banner.append(el("b", null, shortClass(request.error) + ": " + (request.errorMessage || "")), el("span", "muted", "Thrown inside the application and not caught before the entry point, so the client got " + request.status + "."));
+    card.appendChild(banner);
+  }
+  const tabs = el("div", "rtabs");
+  for (const [key, label] of [["request", "Request"], ["response", "Response"], ["logs", "Logs" + (request.logs && request.logs.length ? " " + request.logs.length : "")], ["calls", request.calls && request.calls.length ? "Database " + request.calls.length : ""], ["values", request.error ? "Values at the error" + (request.values && request.values.length ? " " + request.values.length : "") : ""], ["stack", request.error ? "Stack" : ""]]) {
+    if (!label) { continue; }
+    const tab = button("rtab", label, () => { reqs.tab = key; paint(true); });
+    tab.setAttribute("aria-selected", String((reqs.tab || "request") === key));
+    tabs.appendChild(tab);
+  }
+  card.appendChild(tabs);
+  const tab = reqs.tab || "request";
+  const line = (container, label, value, masked) => { const row = el("div", "dline c-fact"); row.append(el("span", "mono muted", label), masked ? badge(value, "mask") : el("span", "mono", value)); container.appendChild(row); };
+  if (tab === "request") {
+    const rows = el("div", "stack");
+    line(rows, request.method, request.path + (request.query ? "?" + request.query : ""));
+    for (const [name, value] of Object.entries(request.headers || {})) { line(rows, name, value); }
+    line(rows, "Authorization", "Never stored", true);
+    line(rows, "Cookie", "Never stored", true);
+    if (request.requestBody) {
+      const body = el("pre", "stackbox");
+      body.textContent = prettyBody(request.requestBody);
+      card.append(rows, el("div", "rbodyhead", "Body stored, masked" + (request.requestType ? " · " + request.requestType : "")), body);
+    } else {
+      card.append(rows, el("div", "note", "No body was stored. Bodies are kept only when the application is started with lupa.capture.bodies=true (Spring Boot starter). Query values with a sensitive name are replaced by ***."));
+    }
+  } else if (tab === "calls") {
+    const calls = request.calls || [];
+    const total = calls.reduce((sum, call) => sum + call.ms, 0);
+    const seen = new Map();
+    for (const call of calls) { seen.set(call.sql, (seen.get(call.sql) || 0) + 1); }
+    const repeated = [...seen.entries()].filter(([, times]) => times >= 5).sort((x, y) => y[1] - x[1])[0];
+    card.appendChild(el("div", "note", plural(calls.length, "database call") + ", " + total + " ms in total. Only the SQL is kept, never the values bound to it."));
+    if (repeated) {
+      card.appendChild(el("div", "rerror", "The same query ran " + repeated[1] + " times: " + repeated[0] + "  This looks like one query per row (N+1)."));
+    }
+    for (const call of calls) {
+      const row = el("div", "rlog" + (call.error ? " error" : ""));
+      row.append(el("span", "mono muted", call.ms + " ms"), el("b", "mono lv", call.kind + (call.rows !== undefined ? " " + call.rows : "")), el("span", "mono", call.sql || "(SQL not known)" + (call.error ? "  " + call.error : "")));
+      card.appendChild(row);
+    }
+  } else if (tab === "logs") {
+    const lines = request.logs || [];
+    if (lines.length === 0) {
+      card.appendChild(el("div", "empty", "No log lines were captured for this request. Lupa takes the lines the application writes through Logback or java.util.logging while it serves the request."));
+    } else {
+      const levels = ["ALL", ...new Set(lines.map((line) => line.level))];
+      const bar = el("div", "rlogbar");
+      const seg = el("div", "seg");
+      for (const level of levels) {
+        const count = level === "ALL" ? lines.length : lines.filter((line) => line.level === level).length;
+        const option = button(null, level === "ALL" ? "All " + count : level.charAt(0) + level.slice(1).toLowerCase() + " " + count, () => { reqs.level = level; paint(true); });
+        option.setAttribute("aria-pressed", String((reqs.level || "ALL") === level));
+        seg.appendChild(option);
+      }
+      bar.appendChild(seg);
+      const find = el("input"); find.type = "search"; find.placeholder = "Search these log lines..."; find.value = reqs.logq || "";
+      find.addEventListener("input", () => { reqs.logq = find.value; const holder = $("rlogs"); if (holder) { holder.replaceWith(logLines(lines)); } });
+      bar.appendChild(find);
+      card.append(bar, logLines(lines));
+    }
+  } else if (tab === "values") {
+    const frames = request.values || [];
+    if (frames.length === 0) {
+      card.appendChild(el("div", "empty", "No values were captured for this failure. Lupa starts watching the application's classes the first time a request fails in them, so the next failure that passes through the same code comes with the values of each method. The stack of this one is under Stack."));
+    } else {
+      const pick = Math.min(reqs.frame || 0, frames.length - 1);
+      const body = el("div", "rframes");
+      const side = el("div", "rstack");
+      side.appendChild(el("h4", null, "Stack, top first"));
+      frames.forEach((frame, index) => {
+        const item = button("rframe", null, () => { reqs.frame = index; paint(true); });
+        item.setAttribute("aria-pressed", String(index === pick));
+        item.append(el("b", "mono", index + " " + frame.where), el("small", "muted", (frame.line ? "line " + frame.line + ", " : "") + plural(frame.vars.length, "variable")));
+        side.appendChild(item);
+      });
+      const main = el("div", "rvars");
+      const frame = frames[pick];
+      main.appendChild(el("h4", null, "Frame " + pick + ": " + frame.where + (frame.line ? ", line " + frame.line : "")));
+      main.appendChild(el("span", "muted", "Values when the exception was thrown. Sensitive ones are masked."));
+      for (const [name, value] of frame.vars) {
+        const row = el("div", "rvar");
+        row.appendChild(el("span", "mono muted", name));
+        row.appendChild(value === "***" ? badge("masked", "mask") : el("span", "mono val", value));
+        main.appendChild(row);
+      }
+      if (frame.vars.length === 0) { main.appendChild(el("div", "empty", "This method has no local variables at that point.")); }
+      body.append(side, main);
+      card.appendChild(body);
+      card.appendChild(el("div", "note", "Read only. These values were captured when the error happened. Nothing runs again."));
+    }
+  } else if (tab === "response") {
+    const rows = el("div", "stack");
+    line(rows, "Status", String(request.status));
+    line(rows, "Duration", request.ms.toLocaleString() + " ms");
+    if (request.responseBody) {
+      const body = el("pre", "stackbox");
+      body.textContent = prettyBody(request.responseBody);
+      card.append(rows, el("div", "rbodyhead", "Response body, masked" + (request.responseType ? " · " + request.responseType : "")), body);
+    } else {
+      card.append(rows, el("div", "note", "No response body was stored."));
+    }
+  } else {
     const stack = el("pre", "stackbox");
     stack.textContent = request.stack || "";
-    panel.appendChild(stack);
+    card.append(stack, button("small", "Copy stack trace", () => { try { navigator.clipboard.writeText(request.stack || ""); } catch (ignored) { /* the text can be selected by hand */ } }));
   }
-  panel.appendChild(ptitle("Request headers", "Passwords, tokens, cookies and keys are left out"));
-  const headers = el("div", "stack");
-  for (const [name, value] of Object.entries(request.headers || {})) { const row = el("div", "dline c-fact"); row.append(el("span", "mono muted", name), el("span", "mono", value)); headers.appendChild(row); }
-  if (Object.keys(request.headers || {}).length === 0) { headers.appendChild(el("div", "empty", "No headers were kept.")); }
-  panel.appendChild(headers);
-  page.appendChild(panel);
+  page.appendChild(card);
   return page;
 }
 
@@ -1498,7 +1946,7 @@ $("disconnect").addEventListener("click", () => signOut());
 $("app").addEventListener("change", () => { cls = null; all.picked.clear(); all.cls = ""; all.by = ""; go({ name: "home" }); refresh(); });
 finder($("find"), $("palette"));
 window.addEventListener("popstate", () => { if (me) { view = fromHash(); mount(); } });
-window.addEventListener("mouseup", () => { dragging = false; });
+window.addEventListener("mouseup", () => { if (dragging) { dragging = false; paint(true); } });
 document.addEventListener("keydown", (event) => {
   const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement ? document.activeElement.tagName : "");
   if (event.key === "/" && !typing && me) { event.preventDefault(); ($("home-find") || $("find")).focus(); }

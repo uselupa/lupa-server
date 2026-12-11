@@ -122,7 +122,9 @@ public final class LupaServer {
                 new AuditLog(new JsonLines(data.resolve("audit.jsonl"))),
                 new AgentDirectory(), users, accounts, agentKey);
         api.sources(new dev.lupa.server.sources.Sources(sources));
-        api.requests(new RequestLog(new JsonLines(data.resolve("requests.jsonl")), new JsonLines(data.resolve("request-settings.jsonl")), requestDays, keepRequests));
+        RequestLog requestLog = new RequestLog(new JsonLines(data.resolve("requests.jsonl")), new JsonLines(data.resolve("request-settings.jsonl")), requestDays, keepRequests);
+        api.requests(requestLog);
+        api.replay(new dev.lupa.server.requests.Replay(new JsonLines(data.resolve("replay-targets.jsonl")), requestLog));
         // Connecting the programs running on this machine from the web screen: on by default only
         // when nobody else can reach the server.
         boolean local = "127.0.0.1".equals(bind) || "localhost".equals(bind) || "::1".equals(bind);

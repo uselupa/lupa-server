@@ -101,6 +101,7 @@ public final class HttpApi {
         server.createContext("/probes", exchange -> guarded(exchange, () -> probes(exchange)));
         server.createContext("/events", exchange -> guarded(exchange, () -> events(exchange)));
         server.createContext("/requests", exchange -> guarded(exchange, () -> requests(exchange)));
+        server.createContext("/replay", exchange -> guarded(exchange, () -> replay(exchange)));
         server.createContext("/audit", exchange -> guarded(exchange, () -> audit(exchange)));
         server.createContext("/me", exchange -> guarded(exchange, () -> me(exchange)));
         server.createContext("/classes", exchange -> guarded(exchange, () -> classes(exchange)));
@@ -215,7 +216,8 @@ public final class HttpApi {
                     "rate", probe.getOrDefault("rate", 10L), "maxHits", probe.get("maxHits"), "ttl", remaining));
         }
         java.util.Set<String> describe = wantedOutlines.remove(app);
-        respond(exchange, 200, Json.write(Json.object("probes", wanted, "capture", capture,
+        respond(exchange, 200, Json.write(Json.object("probes", wanted, "capture", capture, "perMinute", requestLog == null ? 1200 : requestLog.perMinute(app),
+                "slowMs", requestLog == null ? 800 : requestLog.slowMs(app),
                 "describe", describe == null ? new ArrayList<>() : new ArrayList<>(describe))));
     }
 
@@ -241,6 +243,13 @@ public final class HttpApi {
     /** Keeps the web requests applications report. Without it, requests are accepted and dropped. */
     public void requests(RequestLog configured) {
         this.requestLog = configured;
+    }
+
+    private volatile dev.lupa.server.requests.Replay replay;
+
+    /** Sends stored requests again to listed test environments. Without it, replay is off. */
+    public void replay(dev.lupa.server.requests.Replay configured) {
+        this.replay = configured;
     }
 
     public void sources(dev.lupa.server.sources.Sources configured) {
@@ -682,6 +691,20 @@ public final class HttpApi {
                 return;
             }
             respond(exchange, 200, Json.write(kept.overview(app)));
+        } else if ("POST".equals(method) && "/requests/pick".equals(path)) {
+            Map<String, Object> request = Json.parseObject(body(exchange));
+            Map<String, Object> found = kept.get(Json.string(request, "id", ""));
+            if (found == null || !account.changes(Json.string(found, "app", ""))) {
+                respond(exchange, found == null ? 404 : 403, error(found == null ? "no such request" : "you are not allowed to change this application"));
+                return;
+            }
+            boolean on = !Boolean.FALSE.equals(request.get("picked"));
+            if (!kept.pick(Json.string(request, "id", ""), on)) {
+                respond(exchange, 409, error("at most " + RequestLog.MAX_PICKED + " requests can be picked for one application"));
+                return;
+            }
+            audit.record(account.name, on ? "requests.pick" : "requests.unpick", Json.string(request, "id", ""));
+            respond(exchange, 200, Json.write(kept.get(Json.string(request, "id", ""))));
         } else if ("POST".equals(method) && "/requests/settings".equals(path)) {
             Map<String, Object> request = Json.parseObject(body(exchange));
             if (request.containsKey("days")) {
@@ -700,6 +723,46 @@ public final class HttpApi {
                 return;
             }
             String app = Json.string(request, "app", "");
+            if (ProbeBook.validApp(app) && (request.containsKey("slowMs") || request.containsKey("maxMb")) && !request.containsKey("capture")) {
+                if (!account.changes(app)) {
+                    respond(exchange, 403, error("you are not allowed to change this application"));
+                    return;
+                }
+                if (request.containsKey("slowMs")) {
+                    long ms = Json.number(request, "slowMs", 0);
+                    if (ms < 1 || ms > 600_000) {
+                        respond(exchange, 400, error("'slowMs' must be from 1 to 600000"));
+                        return;
+                    }
+                    kept.slowMs(app, (int) ms);
+                }
+                if (request.containsKey("maxMb")) {
+                    long mb = Json.number(request, "maxMb", 0);
+                    if (mb < 1 || mb > 102_400) {
+                        respond(exchange, 400, error("'maxMb' must be from 1 to 102400"));
+                        return;
+                    }
+                    kept.maxMb(app, (int) mb);
+                }
+                audit.record(account.name, "requests.limit", app + " slowMs=" + request.get("slowMs") + " maxMb=" + request.get("maxMb"));
+                respond(exchange, 200, Json.write(kept.overview(app)));
+                return;
+            }
+            if (ProbeBook.validApp(app) && request.containsKey("perMinute") && !request.containsKey("capture")) {
+                int limit = (int) Json.number(request, "perMinute", 0);
+                if (!account.changes(app)) {
+                    respond(exchange, 403, error("you are not allowed to change this application"));
+                    return;
+                }
+                if (limit < 1 || limit > 10_000) {
+                    respond(exchange, 400, error("'perMinute' must be from 1 to 10000"));
+                    return;
+                }
+                kept.perMinute(app, limit);
+                audit.record(account.name, "requests.limit", app + " perMinute=" + limit);
+                respond(exchange, 200, Json.write(kept.overview(app)));
+                return;
+            }
             if (!ProbeBook.validApp(app) || !(request.get("capture") instanceof Boolean)) {
                 respond(exchange, 400, error("'app' and a true or false 'capture' are required"));
                 return;
@@ -731,6 +794,99 @@ public final class HttpApi {
             }
             audit(account, "requests.open", "id=" + found.get("id") + " app=" + found.get("app"));
             respond(exchange, 200, Json.write(found));
+        } else {
+            respond(exchange, 405, error("unsupported request"));
+        }
+    }
+
+    private void replay(HttpExchange exchange) throws IOException {
+        User account = user(exchange);
+        if (account == null) {
+            return;
+        }
+        dev.lupa.server.requests.Replay sender = replay;
+        RequestLog kept = requestLog;
+        if (sender == null || kept == null) {
+            respond(exchange, 404, error("this server does not replay requests"));
+            return;
+        }
+        String method = exchange.getRequestMethod();
+        String path = exchange.getRequestURI().getPath();
+        Map<String, String> query = query(exchange);
+        if ("GET".equals(method) && "/replay/targets".equals(path)) {
+            String app = query.getOrDefault("app", "");
+            if (!account.sees(app)) {
+                respond(exchange, 403, error("you are not allowed to read this application"));
+                return;
+            }
+            respond(exchange, 200, Json.write(sender.targets(app)));
+        } else if ("POST".equals(method) && "/replay/targets".equals(path)) {
+            Map<String, Object> request = Json.parseObject(body(exchange));
+            if (!account.seesEverything() || !account.write) {
+                respond(exchange, 403, error("only an administrator can list the places requests may be sent to"));
+                return;
+            }
+            if (!ProbeBook.validApp(Json.string(request, "app", ""))) {
+                respond(exchange, 400, error("'app' is required"));
+                return;
+            }
+            @SuppressWarnings("unchecked")
+            Map<String, Object>[] created = new Map[1];
+            String problem = sender.add(request, created);
+            if (problem != null) {
+                respond(exchange, 400, error(problem));
+                return;
+            }
+            audit.record(account.name, "replay.target.add", Json.string(request, "app", "") + " " + created[0].get("url"));
+            respond(exchange, 200, Json.write(created[0]));
+        } else if ("POST".equals(method) && "/replay/targets/remove".equals(path)) {
+            Map<String, Object> request = Json.parseObject(body(exchange));
+            if (!account.seesEverything() || !account.write) {
+                respond(exchange, 403, error("only an administrator can change the places requests may be sent to"));
+                return;
+            }
+            boolean removed = sender.remove(Json.string(request, "app", ""), Json.string(request, "id", ""));
+            if (removed) {
+                audit.record(account.name, "replay.target.remove", Json.string(request, "id", ""));
+            }
+            respond(exchange, removed ? 200 : 404, Json.write(Json.object("removed", removed)));
+        } else if ("POST".equals(method) && "/replay".equals(path)) {
+            Map<String, Object> request = Json.parseObject(body(exchange));
+            Map<String, Object> stored = kept.get(Json.string(request, "request", ""));
+            Map<String, Object> target = sender.target(Json.string(request, "target", ""));
+            if (stored == null || target == null || !Json.string(stored, "app", "").equals(Json.string(target, "app", ""))) {
+                respond(exchange, 404, error("no such request or target for this application"));
+                return;
+            }
+            String app = Json.string(stored, "app", "");
+            if (!account.changes(app)) {
+                respond(exchange, 403, error("you are not allowed to replay requests of this application"));
+                return;
+            }
+            audit.record(account.name, "replay.send", "request=" + stored.get("id") + " target=" + target.get("url"));
+            respond(exchange, 200, Json.write(sender.one(stored, target, Boolean.TRUE.equals(request.get("confirmWrites")))));
+        } else if ("POST".equals(method) && "/replay/check".equals(path)) {
+            Map<String, Object> request = Json.parseObject(body(exchange));
+            Map<String, Object> target = sender.target(Json.string(request, "target", ""));
+            String app = Json.string(request, "app", "");
+            if (target == null || !app.equals(Json.string(target, "app", ""))) {
+                respond(exchange, 404, error("no such target for this application"));
+                return;
+            }
+            if (!account.changes(app)) {
+                respond(exchange, 403, error("you are not allowed to replay requests of this application"));
+                return;
+            }
+            int days = (int) Math.max(1, Math.min(RequestLog.MAX_DAYS, Json.number(request, "days", 5)));
+            audit.record(account.name, "replay.check", app + " target=" + target.get("url") + " days=" + days);
+            respond(exchange, 200, Json.write(sender.startCheck(app, target, days)));
+        } else if ("GET".equals(method) && path.startsWith("/replay/check/")) {
+            Map<String, Object> check = sender.check(path.substring("/replay/check/".length()));
+            if (check == null || !account.sees(Json.string(check, "app", ""))) {
+                respond(exchange, 404, error("no such check"));
+                return;
+            }
+            respond(exchange, 200, Json.write(check));
         } else {
             respond(exchange, 405, error("unsupported request"));
         }

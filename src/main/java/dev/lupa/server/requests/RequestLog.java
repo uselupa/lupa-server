@@ -53,6 +53,16 @@ public final class RequestLog {
                 this.days = Math.max(1, Math.min(MAX_DAYS, (int) Json.number(setting, "retentionDays", this.days)));
             } else {
                 capturing.put(Json.string(setting, "app", ""), !Boolean.FALSE.equals(setting.get("capture")));
+                String name = Json.string(setting, "app", "");
+                if (setting.containsKey("perMinute")) {
+                    perMinute.put(name, (int) Json.number(setting, "perMinute", DEFAULT_PER_MINUTE));
+                }
+                if (setting.containsKey("slowMs")) {
+                    slowMs.put(name, (int) Json.number(setting, "slowMs", DEFAULT_SLOW_MS));
+                }
+                if (setting.containsKey("maxMb")) {
+                    maxMb.put(name, (int) Json.number(setting, "maxMb", DEFAULT_MAX_MB));
+                }
             }
         }
         recent.addAll(file.tail(this.keep));
@@ -63,6 +73,65 @@ public final class RequestLog {
             return thread;
         });
         cleaner.scheduleWithFixedDelay(this::purge, 10, 10, TimeUnit.MINUTES);
+    }
+
+    public static final int DEFAULT_PER_MINUTE = 60;
+    private final Map<String, Integer> perMinute = new java.util.HashMap<>();
+
+    /** How many requests a minute an application's agent may send; the agent drops the rest. */
+    public synchronized int perMinute(String app) {
+        return perMinute.getOrDefault(app, DEFAULT_PER_MINUTE);
+    }
+
+    public synchronized void perMinute(String app, int limit) {
+        perMinute.put(app, Math.max(1, Math.min(10_000, limit)));
+        saveSettings();
+    }
+
+    public static final int DEFAULT_SLOW_MS = 800;
+    public static final int DEFAULT_MAX_MB = 2048;
+    public static final int MAX_PICKED = 200;
+    private final Map<String, Integer> slowMs = new HashMap<>();
+    private final Map<String, Integer> maxMb = new HashMap<>();
+
+    /** From how many milliseconds a request counts as slow. */
+    public synchronized int slowMs(String app) {
+        return slowMs.getOrDefault(app, DEFAULT_SLOW_MS);
+    }
+
+    public synchronized void slowMs(String app, int ms) {
+        slowMs.put(app, Math.max(1, Math.min(600_000, ms)));
+        saveSettings();
+    }
+
+    /** How many megabytes of stored requests an application may take; the oldest go first, picked ones stay. */
+    public synchronized int maxMb(String app) {
+        return maxMb.getOrDefault(app, DEFAULT_MAX_MB);
+    }
+
+    public synchronized void maxMb(String app, int mb) {
+        maxMb.put(app, Math.max(1, Math.min(102_400, mb)));
+        saveSettings();
+        purge();
+    }
+
+    /** Marks a request to be kept past the days, or lets it go again. Returns false if there is no such request or too many are picked. */
+    public synchronized boolean pick(String id, boolean picked) {
+        Map<String, Object> request = get(id);
+        if (request == null) {
+            return false;
+        }
+        if (picked) {
+            long already = recent.stream().filter(other -> request.get("app").equals(other.get("app")) && Boolean.TRUE.equals(other.get("picked"))).count();
+            if (already >= MAX_PICKED && !Boolean.TRUE.equals(request.get("picked"))) {
+                return false;
+            }
+            request.put("picked", true);
+        } else {
+            request.remove("picked");
+        }
+        file.replace(new ArrayList<>(recent));
+        return true;
     }
 
     public int days() {
@@ -88,8 +157,22 @@ public final class RequestLog {
     private void saveSettings() {
         List<Map<String, Object>> all = new ArrayList<>();
         all.add(Json.object("retentionDays", days));
-        for (Map.Entry<String, Boolean> entry : capturing.entrySet()) {
-            all.add(Json.object("app", entry.getKey(), "capture", entry.getValue()));
+        java.util.Set<String> names = new java.util.TreeSet<>(capturing.keySet());
+        names.addAll(perMinute.keySet());
+        names.addAll(slowMs.keySet());
+        names.addAll(maxMb.keySet());
+        for (String name : names) {
+            Map<String, Object> line = Json.object("app", name, "capture", capturing.getOrDefault(name, true));
+            if (perMinute.containsKey(name)) {
+                line.put("perMinute", perMinute.get(name));
+            }
+            if (slowMs.containsKey(name)) {
+                line.put("slowMs", slowMs.get(name));
+            }
+            if (maxMb.containsKey(name)) {
+                line.put("maxMb", maxMb.get(name));
+            }
+            all.add(line);
         }
         settingsFile.replace(all);
     }
@@ -132,12 +215,80 @@ public final class RequestLog {
             request.put("error", clip(Json.string(sent, "error", ""), 200));
             request.put("errorMessage", clip(Json.string(sent, "errorMessage", ""), 500));
             request.put("stack", clip(Json.string(sent, "stack", ""), 6000));
+            if (sent.get("values") instanceof List) {
+                request.put("values", frames((List<Object>) sent.get("values")));
+            }
         }
+        for (String key : new String[] {"requestBody", "responseBody"}) {
+            if (!Json.string(sent, key, "").isEmpty()) {
+                request.put(key, clip(Json.string(sent, key, ""), 16000));
+                String type = key.replace("Body", "Type");
+                request.put(type, clip(Json.string(sent, type, ""), 100));
+            }
+        }
+        if (sent.get("logs") instanceof List) {
+            request.put("logs", logs((List<Object>) sent.get("logs")));
+        }
+        if (sent.get("calls") instanceof List) {
+            request.put("calls", calls((List<Object>) sent.get("calls")));
+        }
+        if (request.get("ms") instanceof Number && ((Number) request.get("ms")).longValue() >= slowMs(app)) {
+            request.put("slow", true);
+        }
+        request.put("bytes", Json.write(request).length());
         file.append(request);
         if (recent.size() >= keep) {
-            recent.removeFirst();
+            removeOldestUnpicked(null);
         }
         recent.addLast(request);
+        enforceBudget(app);
+    }
+
+    private void removeOldestUnpicked(String app) {
+        java.util.Iterator<Map<String, Object>> oldestFirst = recent.iterator();
+        while (oldestFirst.hasNext()) {
+            Map<String, Object> request = oldestFirst.next();
+            if (!Boolean.TRUE.equals(request.get("picked")) && (app == null || app.equals(request.get("app")))) {
+                oldestFirst.remove();
+                return;
+            }
+        }
+        if (app == null && !recent.isEmpty()) {
+            recent.removeFirst(); // everything is picked: the limit is the limit
+        }
+    }
+
+    /** Keeps an application within the megabytes it may take. The file is rewritten by the next purge. */
+    private void enforceBudget(String app) {
+        long limit = maxMb(app) * 1024L * 1024L;
+        long used = 0;
+        for (Map<String, Object> request : recent) {
+            if (app.equals(request.get("app"))) {
+                used += Json.number(request, "bytes", 0);
+            }
+        }
+        boolean trimmed = false;
+        while (used > limit) {
+            long before = recent.size();
+            java.util.Iterator<Map<String, Object>> oldestFirst = recent.iterator();
+            boolean found = false;
+            while (oldestFirst.hasNext()) {
+                Map<String, Object> request = oldestFirst.next();
+                if (app.equals(request.get("app")) && !Boolean.TRUE.equals(request.get("picked"))) {
+                    used -= Json.number(request, "bytes", 0);
+                    oldestFirst.remove();
+                    found = true;
+                    break;
+                }
+            }
+            if (!found || recent.size() == before) {
+                break;
+            }
+            trimmed = true;
+        }
+        if (trimmed) {
+            file.replace(new ArrayList<>(recent));
+        }
     }
 
     /**
@@ -165,7 +316,8 @@ public final class RequestLog {
             boolean threw = request.containsKey("error");
             if (!status.isEmpty()) {
                 boolean match = "5xx".equals(status) ? code >= 500 : "4xx".equals(status) ? code >= 400 && code < 500
-                        : "error".equals(status) ? threw : "ok".equals(status) ? code > 0 && code < 400 && !threw : true;
+                        : "error".equals(status) ? threw : "ok".equals(status) ? code > 0 && code < 400 && !threw
+                        : "slow".equals(status) ? Boolean.TRUE.equals(request.get("slow")) : "picked".equals(status) ? Boolean.TRUE.equals(request.get("picked")) : true;
                 if (!match) {
                     continue;
                 }
@@ -198,36 +350,75 @@ public final class RequestLog {
     public synchronized Map<String, Object> overview(String app) {
         long count = 0;
         long errors = 0;
+        long ok = 0;
+        long client = 0;
+        long server = 0;
+        long exceptions = 0;
+        long hour = 0;
+        long day = 0;
+        long used = 0;
+        long slow = 0;
+        long picked = 0;
         String oldest = "";
+        String oldestReceived = "";
+        Instant now = Instant.now();
         for (Map<String, Object> request : recent) {
             if (app.equals(request.get("app"))) {
                 count++;
-                errors += Json.number(request, "status", 0) >= 500 || request.containsKey("error") ? 1 : 0;
+                used += Json.number(request, "bytes", 0);
+                slow += Boolean.TRUE.equals(request.get("slow")) ? 1 : 0;
+                picked += Boolean.TRUE.equals(request.get("picked")) ? 1 : 0;
+                double code = Json.number(request, "status", 0);
+                errors += code >= 500 || request.containsKey("error") ? 1 : 0;
+                ok += code > 0 && code < 400 && !request.containsKey("error") ? 1 : 0;
+                client += code >= 400 && code < 500 ? 1 : 0;
+                server += code >= 500 ? 1 : 0;
+                exceptions += request.containsKey("error") ? 1 : 0;
+                try {
+                    Instant at = Instant.parse(String.valueOf(request.get("time")));
+                    hour += at.isAfter(now.minus(Duration.ofHours(1))) ? 1 : 0;
+                    day += at.isAfter(now.minus(Duration.ofDays(1))) ? 1 : 0;
+                } catch (RuntimeException unreadable) {
+                    // counted in the total only
+                }
                 if (oldest.isEmpty()) {
                     oldest = String.valueOf(request.get("time"));
+                    oldestReceived = String.valueOf(request.get("received"));
                 }
             }
         }
-        return Json.object("capturing", capturing(app), "days", days, "count", count, "failed", errors, "oldest", oldest);
+        return Json.object("capturing", capturing(app), "days", days, "count", count, "failed", errors, "oldest", oldest, "oldestReceived", oldestReceived,
+                "ok", ok, "clientErrors", client, "serverErrors", server, "exceptions", exceptions, "lastHour", hour, "lastDay", day, "perMinute", perMinute(app),
+                "slowMs", slowMs(app), "maxMb", maxMb(app), "usedKb", used / 1024, "slow", slow, "picked", picked);
     }
 
     /** Removes what is older than the days asked for. Runs at start and every few minutes. */
     public synchronized void purge() {
         Instant cutoff = Instant.now().minus(Duration.ofDays(days));
         boolean removed = false;
-        while (!recent.isEmpty()) {
+        java.util.Iterator<Map<String, Object>> oldestFirst = recent.iterator();
+        while (oldestFirst.hasNext()) {
+            Map<String, Object> request = oldestFirst.next();
+            if (Boolean.TRUE.equals(request.get("picked"))) {
+                continue;
+            }
             Instant at;
             try {
-                at = Instant.parse(String.valueOf(recent.peekFirst().get("received")));
+                at = Instant.parse(String.valueOf(request.get("received")));
             } catch (RuntimeException unreadable) {
                 at = Instant.EPOCH;
             }
             if (at.isBefore(cutoff)) {
-                recent.removeFirst();
+                oldestFirst.remove();
                 removed = true;
-            } else {
-                break;
             }
+        }
+        java.util.Set<String> apps = new java.util.HashSet<>();
+        for (Map<String, Object> request : recent) {
+            apps.add(String.valueOf(request.get("app")));
+        }
+        for (String app : apps) {
+            enforceBudget(app);
         }
         if (removed || file.tail(keep + 1).size() > keep) {
             file.replace(new ArrayList<>(recent));
@@ -236,12 +427,80 @@ public final class RequestLog {
 
     private static Map<String, Object> summary(Map<String, Object> request) {
         Map<String, Object> shown = new LinkedHashMap<>();
-        for (String key : new String[] {"id", "time", "method", "path", "query", "status", "ms", "host", "error", "errorMessage"}) {
+        for (String key : new String[] {"id", "time", "received", "method", "path", "query", "status", "ms", "host", "error", "errorMessage", "slow", "picked"}) {
             if (request.containsKey(key)) {
                 shown.put(key, request.get(key));
             }
         }
         return shown;
+    }
+
+    /** The database calls the application made while serving the request. */
+    @SuppressWarnings("unchecked")
+    private static List<Object> calls(List<Object> sent) {
+        List<Object> calls = new ArrayList<>();
+        for (Object item : sent) {
+            if (item instanceof Map && calls.size() < 100) {
+                Map<String, Object> source = (Map<String, Object>) item;
+                Map<String, Object> call = new LinkedHashMap<>();
+                call.put("kind", clip(Json.string(source, "kind", ""), 10));
+                call.put("sql", clip(Json.string(source, "sql", ""), 500));
+                call.put("ms", Math.max(0, Math.round(Json.number(source, "ms", 0))));
+                if (source.containsKey("rows")) {
+                    call.put("rows", Math.round(Json.number(source, "rows", 0)));
+                }
+                if (!Json.string(source, "error", "").isEmpty()) {
+                    call.put("error", clip(Json.string(source, "error", ""), 200));
+                }
+                calls.add(call);
+            }
+        }
+        return calls;
+    }
+
+    /** The lines the application logged while serving the request. */
+    @SuppressWarnings("unchecked")
+    private static List<Object> logs(List<Object> sent) {
+        List<Object> lines = new ArrayList<>();
+        for (Object item : sent) {
+            if (item instanceof Map && lines.size() < 100) {
+                Map<String, Object> source = (Map<String, Object>) item;
+                Map<String, Object> line = new LinkedHashMap<>();
+                line.put("ms", Math.max(0, Math.round(Json.number(source, "ms", 0))));
+                line.put("level", clip(Json.string(source, "level", ""), 10).toUpperCase(Locale.ROOT));
+                line.put("logger", clip(Json.string(source, "logger", ""), 200));
+                line.put("text", clip(Json.string(source, "text", ""), 500));
+                lines.add(line);
+            }
+        }
+        return lines;
+    }
+
+    /** The variables of each method an exception passed through, cut to a sensible size. */
+    @SuppressWarnings("unchecked")
+    private static List<Object> frames(List<Object> sent) {
+        List<Object> frames = new ArrayList<>();
+        for (Object item : sent) {
+            if (!(item instanceof Map) || frames.size() >= 12) {
+                continue;
+            }
+            Map<String, Object> source = (Map<String, Object>) item;
+            Map<String, Object> frame = new LinkedHashMap<>();
+            frame.put("where", clip(Json.string(source, "where", ""), 200));
+            frame.put("line", Math.max(0, Math.round(Json.number(source, "line", 0))));
+            List<Object> vars = new ArrayList<>();
+            if (source.get("vars") instanceof List) {
+                for (Object variable : (List<Object>) source.get("vars")) {
+                    if (variable instanceof List && ((List<Object>) variable).size() == 2 && vars.size() < 30) {
+                        List<Object> pair = (List<Object>) variable;
+                        vars.add(List.of(clip(String.valueOf(pair.get(0)), 100), clip(String.valueOf(pair.get(1)), 300)));
+                    }
+                }
+            }
+            frame.put("vars", vars);
+            frames.add(frame);
+        }
+        return frames;
     }
 
     private static String shortAgent(String agent) {
