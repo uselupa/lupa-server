@@ -10,7 +10,7 @@ let cls = null;                        // the open class: { name, source, outlin
 let sel = null;                        // selected lines: { from, to }
 let runs = [], runsFor = null, runId = null, runMode = "path";
 let whose = "mine", drawerTab = "instances", searchTimer = null, dragging = false, painted = "";
-const reqs = { app: "", status: "", method: "", q: "", within: "", page: 0, tab: "request", frame: 0, list: [], info: null, open: null, loaded: false, failure: "" };
+const reqs = { app: "", status: "", method: "", q: "", within: "", page: 0, tab: "", frame: 0, list: [], info: null, open: null, loaded: false, failure: "" };
 const all = { whose: "everyone", state: "", cls: "", by: "", search: "", shown: 40, picked: new Set() };
 
 const $ = (id) => document.getElementById(id);
@@ -1268,7 +1268,7 @@ async function loadRequests() {
 }
 
 async function openRequest(summary) {
-  try { reqs.open = await api("/requests/" + encodeURIComponent(summary.id)); reqs.tab = "request"; } catch (failure) { reqs.open = null; reqs.failure = "Could not open the request: " + failure.message; }
+  try { reqs.open = await api("/requests/" + encodeURIComponent(summary.id)); reqs.tab = ""; } catch (failure) { reqs.open = null; reqs.failure = "Could not open the request: " + failure.message; }
   paint(true);
 }
 
@@ -1417,6 +1417,34 @@ function targetsAdmin() {
   return wrap;
 }
 
+// ---- the database queries of an application, put together
+const qs = { open: false, list: null, loadedFor: "" };
+
+function queriesPanel() {
+  const panel = el("section", "panel rreplay");
+  const head = el("div", "rreplayhead");
+  head.append(el("b", null, "Database queries of " + currentApp()), el("span", "muted", "Every query the stored requests ran, put together, worst first."),
+    button("small", qs.open ? "Hide" : "Show", async () => {
+      qs.open = !qs.open;
+      if (qs.open && qs.loadedFor !== currentApp()) {
+        try { qs.list = await api("/requests/queries?app=" + encodeURIComponent(currentApp())); qs.loadedFor = currentApp(); } catch (failure) { qs.list = []; reqs.failure = failure.message; }
+      }
+      paint(true);
+    }));
+  panel.appendChild(head);
+  if (!qs.open) { return panel; }
+  if (!qs.list || qs.list.length === 0) { panel.appendChild(el("div", "note", "No database calls were recorded yet. They appear for requests served after Lupa connected.")); return panel; }
+  for (const query of qs.list.slice(0, 15)) {
+    const line = el("div", "rquery");
+    const top = el("div", "rresulttop");
+    top.append(el("b", "mono", query.totalMs + " ms in " + plural(query.calls, "call")), el("span", "muted", "slowest " + query.maxMs + " ms, in " + plural(query.requests, "request")));
+    if (query.oneByOne) { top.appendChild(badge("One query per row, up to " + query.mostInOneRequest + " in one request", "err")); }
+    line.append(top, el("div", "mono", query.sql), el("small", "muted mono", (query.site ? query.site + "   " : "") + (query.endpoints || []).join(", ")));
+    panel.appendChild(line);
+  }
+  return panel;
+}
+
 function limitsPanel(info) {
   const panel = el("div", "rfacts");
   const number = (value, label, min, max) => { const input = el("input"); input.type = "number"; input.min = String(min); input.max = String(max); input.value = String(value); input.setAttribute("aria-label", label); return input; };
@@ -1543,7 +1571,8 @@ function requestsView() {
       facts.appendChild(keep);
     }
     page.appendChild(facts);
-    if (info.count > 0) { page.appendChild(checkPanel()); }
+    if (info.count > 0 && advanced()) { page.appendChild(checkPanel()); }
+    page.appendChild(queriesPanel());
     page.appendChild(limitsPanel(info));
   }
   const body = el("div", "all");
@@ -1672,6 +1701,202 @@ function logLines(lines) {
   return box;
 }
 
+// A short account of what happened in one request, built only from what was stored, with a way to the proof.
+// Everything that happened inside one request, in the order it happened: log lines, database calls, calls to other services, the failure.
+function flowEvents(request) {
+  const events = [];
+  for (const line of request.logs || []) { events.push({ at: line.ms, kind: "log", tag: line.level, text: line.text, source: line.logger, site: line.site, error: line.level === "ERROR" }); }
+  for (const call of request.calls || []) {
+    events.push({ at: call.at || 0, kind: call.kind === "http" ? "http" : "db", tag: call.kind === "http" ? "HTTP" : "SQL", text: call.sql || "(SQL not known)", ms: call.ms, site: call.site, error: !!call.error,
+      note: call.error ? call.error : call.kind === "http" ? (call.rows >= 0 ? "status " + call.rows : "") : (call.rows !== undefined ? call.rows + " row(s)" : "") });
+  }
+  if (request.error) { events.push({ at: request.ms, kind: "error", tag: "ERROR", text: shortClass(request.error) + (request.errorMessage ? ": " + request.errorMessage : ""), error: true, site: request.values && request.values[0] ? request.values[0].where + (request.values[0].line ? ":" + request.values[0].line : "") : "" }); }
+  return events.sort((x, y) => x.at - y.at);
+}
+
+function flowView(request) {
+  const box = el("div", "rflow");
+  const events = flowEvents(request);
+  box.appendChild(el("div", "note", "What the request did, in order. Log lines, database calls and calls to other services are always recorded; only the SQL and the address (without its query) are kept, never the values. Times are from the start of the request."));
+  for (const event of events) {
+    const row = el("div", "rfl " + event.kind + (event.error ? " bad" : ""));
+    row.appendChild(el("span", "mono muted rat", "+" + event.at + " ms"));
+    row.appendChild(el("b", "mono rtag", event.tag));
+    const body = el("div", "rbody");
+    body.appendChild(el("span", "mono", event.text));
+    const meta = [event.ms !== undefined ? event.ms + " ms" : "", event.note || "", event.source || ""].filter(Boolean).join(" · ");
+    if (meta) { body.appendChild(el("small", "muted", meta)); }
+    if (event.site) { body.appendChild(el("small", "mono muted", event.site)); }
+    row.appendChild(body);
+    box.appendChild(row);
+  }
+  if (events.length === 0) { box.appendChild(el("div", "empty", "Nothing was recorded inside this request.")); }
+  return box;
+}
+
+// Sending a stored request again is kept out of sight for now: open the page with ?advanced to see it.
+function advanced() { return new URLSearchParams(location.search).has("advanced"); }
+
+function whatHappened(request) {
+  const box = el("section", "panel rsummary");
+  const item = (text, tabKey, label) => {
+    const row = el("div", "rsum");
+    row.appendChild(el("span", null, text));
+    if (tabKey) { row.appendChild(button("link small", label, () => { reqs.tab = tabKey; paint(true); })); }
+    box.appendChild(row);
+  };
+  const failed = request.error || request.status >= 500;
+  const frames = request.values || [];
+  const calls = (request.calls || []).filter((call) => call.kind !== "http");
+  const outside = (request.calls || []).filter((call) => call.kind === "http");
+  const logErrors = (request.logs || []).filter((line) => line.level === "ERROR").length;
+  if (request.error) {
+    item("It failed with " + shortClass(request.error) + (request.errorMessage ? ": " + request.errorMessage : "") + ". The client got " + request.status + ".", "stack", "Stack");
+    if (frames.length > 0) {
+      const top = frames[0];
+      const shown = top.vars.filter(([, value]) => value !== "***").slice(0, 4).map(([name, value]) => name + " = " + value);
+      item("It happened in " + top.where + (top.line ? " at line " + top.line : "") + (shown.length ? ". At that moment: " + shown.join(", ") + "." : "."), "values", "Values at the error");
+    } else {
+      item("The values at the error were not captured this time. The next failure through the same code will have them.");
+    }
+  } else if (failed) {
+    item("The server answered " + request.status + " without an exception that reached Lupa." + (logErrors ? " " + plural(logErrors, "error line") + " in the log." : ""), logErrors ? "logs" : null, "Logs");
+  } else if (request.status >= 400) {
+    item("The server refused it with " + request.status + ". This is a normal answer, not a crash." + (logErrors ? " " + plural(logErrors, "error line") + " in the log." : ""), logErrors ? "logs" : null, "Logs");
+  }
+  if (request.error && logErrors) { item(plural(logErrors, "error line") + " in the log of this request.", "logs", "Logs"); }
+  if (calls.length > 0) {
+    const total = calls.reduce((sum, call) => sum + call.ms, 0);
+    const seen = new Map();
+    for (const call of calls) { seen.set(call.sql, (seen.get(call.sql) || 0) + 1); }
+    const repeated = [...seen.entries()].filter(([, times]) => times >= 5).sort((x, y) => y[1] - x[1])[0];
+    if (repeated) {
+      const where = (calls.find((call) => call.sql === repeated[0] && call.site) || {}).site;
+      item("One query ran " + repeated[1] + " times" + (where ? ", from " + where : "") + " (one per row). One query for all the rows would replace them.", "calls", "Database");
+    } else if (request.slow || total > request.ms / 2) {
+      const slowest = calls.slice().sort((x, y) => y.ms - x.ms)[0];
+      item("It took " + request.ms.toLocaleString() + " ms, " + total + " ms of it in " + plural(calls.length, "database call") + ". The slowest took " + slowest.ms + " ms" + (slowest.site ? ", from " + slowest.site : "") + ".", "calls", "Database");
+    }
+    if (!repeated && !(request.slow || total > request.ms / 2)) { item("It made " + plural(calls.length, "database call") + ", " + total + " ms in total.", "calls", "Database"); }
+    if (calls.some((call) => /^\s*(insert|update|delete)/i.test(call.sql || ""))) { item("It changed data: " + calls.filter((call) => /^\s*(insert|update|delete)/i.test(call.sql || "")).length + " write statement(s) ran.", "calls", "Database"); }
+  } else if (request.slow) {
+    item("It was slow: " + request.ms.toLocaleString() + " ms. Database calls are recorded from the next request after a driver is first used.");
+  }
+  if (outside.length > 0) {
+    const bad = outside.filter((call) => call.error || call.rows >= 400);
+    const names = outside.slice(0, 3).map((call) => call.sql + " (" + call.ms + " ms)").join("; ");
+    item("It called " + plural(outside.length, "other service") + ": " + names + (outside.length > 3 ? "..." : "") + "." + (bad.length ? " " + bad.length + " of them failed." : ""), "flow", "Flow");
+  }
+  if (box.childNodes.length === 0) { item("It finished normally in " + request.ms.toLocaleString() + " ms."); }
+  return box;
+}
+
+// ---- tracing the next request like this one
+
+function endpointShape(request) {
+  return request.method + " " + String(request.path).replace(/\/[0-9]+(?=\/|$)/g, "/{id}").replace(/\/[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}(?=\/|$)/g, "/{id}");
+}
+
+async function armTrace(request, mode, node) {
+  const body = { app: currentApp(), endpoint: request.trace ? request.trace.endpoint : endpointShape(request), mode };
+  if (mode === "lines") { body.class = node[1]; body.method = node[2]; body.from = node[3]; body.to = node[4]; }
+  try { reqs.traceCmd = await send("/requests/trace", "POST", body); reqs.failure = ""; } catch (failure) { reqs.failure = failure.message; }
+  pollTrace();
+  paint(true);
+}
+
+function pollTrace() {
+  clearTimeout(reqs.traceTimer);
+  reqs.traceTimer = setTimeout(async () => {
+    try { reqs.traceCmd = await api("/requests/trace?app=" + encodeURIComponent(currentApp())); } catch (ignored) { /* the next poll tries again */ }
+    paint(true);
+    if (reqs.traceCmd && reqs.traceCmd.state === "waiting") { pollTrace(); }
+  }, 2000);
+}
+
+function traceBanner(request) {
+  const command = reqs.traceCmd;
+  if (!command || command.app !== currentApp() || command.endpoint !== (request.trace ? request.trace.endpoint : endpointShape(request))) { return null; }
+  if (command.state === "captured" && command.requestId === request.id) { return null; }
+  const box = el("div", "panel rtracebar");
+  const what = command.mode === "lines" ? "the lines of " + shortClass(command.class) + "." + command.method : "the calls";
+  if (command.state === "waiting") {
+    box.appendChild(el("span", null, "Waiting for the next " + command.endpoint + " to record " + what + ". It is recorded when it arrives, for at most two minutes; nothing else is recorded."));
+  } else if (command.state === "captured") {
+    box.appendChild(el("span", null, "Recorded " + what + " of a request."));
+    box.appendChild(button("primary small", "Open the trace", async () => { await openRequest({ id: command.requestId }); reqs.tab = "trace"; paint(true); }));
+  } else {
+    box.appendChild(el("span", null, "No " + command.endpoint + " came in for two minutes, so nothing was recorded."));
+    box.appendChild(button("small", "Try again", () => armTrace(request, command.mode, command.mode === "lines" ? [0, command.class, command.method, command.from, command.to] : null)));
+  }
+  return box;
+}
+
+function traceView(request) {
+  const trace = request.trace;
+  const box = el("div", "rtrace");
+  if (trace.mode === "lines") { return traceLines(request, trace, box); }
+  const nodes = trace.nodes || [];
+  box.appendChild(el("div", "note", "The methods of the application this request went through, in the order they were called, with how long each took. " +
+    "Press Lines on a method to record it line by line, with its variables, on the next request like this one." + (trace.truncated ? " The trace was cut: it was longer than what is kept." : "")));
+  const total = Math.max(1, request.ms);
+  for (const node of nodes) {
+    const row = el("div", "rnode");
+    row.style.paddingLeft = (18 + node[0] * 18) + "px";
+    const name = el("span", "mono rname");
+    name.append(el("b", null, shortClass(node[1]) + "." + node[2]), el("small", "muted", " line " + node[3] + (node[4] > node[3] ? " to " + node[4] : "")));
+    const bar = el("span", "rbar"); bar.style.width = Math.max(2, Math.min(100, (node[6] / total) * 100)) + "%";
+    row.append(name, el("span", "mono muted rms", node[6] < 0 ? "..." : node[6] + " ms"), bar);
+    if (me.write) { row.appendChild(button("link small", "Lines", () => armTrace(request, "lines", node))); }
+    box.appendChild(row);
+  }
+  if (nodes.length === 0) { box.appendChild(el("div", "empty", "No method of the application ran in this request.")); }
+  return box;
+}
+
+function traceLines(request, trace, box) {
+  const hits = trace.lines || [];
+  const command = reqs.traceCmd;
+  box.appendChild(el("div", "note", "Every line of the method that ran in this request, in order, with the variables at that moment. Sensitive values are masked."
+    + (trace.truncated ? " The trace was cut: it was longer than what is kept." : "")));
+  if (hits.length === 0) { box.appendChild(el("div", "empty", "No line of that method ran in this request.")); return box; }
+  const className = hits[0][1];
+  reqs.src = reqs.src || {};
+  if (!(className in reqs.src)) {
+    reqs.src[className] = null;
+    api("/source?app=" + encodeURIComponent(currentApp()) + "&class=" + encodeURIComponent(className)).then((found) => { reqs.src[className] = found; paint(true); }).catch(() => { reqs.src[className] = { found: false }; });
+  }
+  const source = reqs.src[className];
+  const text = source && source.found && Array.isArray(source.lines) ? source.lines : null;
+  box.appendChild(el("div", "rtitle mono", className + " , " + plural(hits.length, "line") + " ran"));
+  const times = new Map();
+  const last = new Map();
+  for (const hit of hits) { times.set(hit[2], (times.get(hit[2]) || 0) + 1); last.set(hit[2], hit[3]); }
+  const shown = [...times.keys()].sort((a, b) => a - b);
+  if (text) {
+    const lo = shown[0]; const hi = shown[shown.length - 1];
+    for (let number = lo; number <= hi; number++) {
+      const ran = times.has(number);
+      const row = el("div", "rcode" + (ran ? " ran" : ""));
+      row.append(el("span", "mono muted rno", String(number)), el("span", "mono rtxt", String(text[number - 1] === undefined ? "" : text[number - 1])));
+      if (ran) {
+        const vars = (last.get(number) || []).map(([name, value]) => name + " = " + value).join("   ");
+        row.appendChild(el("small", "mono rvals", (times.get(number) > 1 ? "x" + times.get(number) + "   " : "") + vars));
+      }
+      box.appendChild(row);
+    }
+    box.appendChild(el("div", "note", "Lines in grey did not run. The variables shown are the ones at the last time the line ran."));
+  } else {
+    box.appendChild(el("div", "note", "The source of this class is not connected, so only the line numbers are shown. Start the server with --sources to see the code here."));
+    for (const hit of hits) {
+      const row = el("div", "rcode ran");
+      row.append(el("span", "mono muted rno", "+" + hit[0] + " ms"), el("b", "mono rtxt", "line " + hit[2]), el("small", "mono rvals", hit[3].map(([name, value]) => name + " = " + value).join("   ")));
+      box.appendChild(row);
+    }
+  }
+  return box;
+}
+
 function requestDetail(request) {
   const page = el("div", "rpage");
   const crumbs = el("div", "crumbs muted");
@@ -1691,7 +1916,9 @@ function requestDetail(request) {
     await loadRequests(); paint(true);
   });
   pick.disabled = !me.write;
-  nav.append(pick, newer, older, button("small", "Back to requests", () => { reqs.open = null; paint(true); }));
+  const traceButton = button("small", "Trace the next one like this", () => armTrace(request, "tree", null));
+  traceButton.disabled = !me.write || (reqs.traceCmd && reqs.traceCmd.state === "waiting" && reqs.traceCmd.app === currentApp());
+  nav.append(traceButton, pick, newer, older, button("small", "Back to requests", () => { reqs.open = null; paint(true); }));
   head.appendChild(nav);
   page.appendChild(head);
 
@@ -1706,7 +1933,10 @@ function requestDetail(request) {
   fact("Instance", request.host);
   fact("Kept until", request.picked ? "Until you unpick it" : dateTime(keptUntil(request)));
   page.appendChild(strip);
-  if (request.method) { page.appendChild(replayPanel(request)); }
+  const bar = traceBanner(request);
+  if (bar) { page.appendChild(bar); }
+  page.appendChild(whatHappened(request));
+  if (request.method && advanced()) { page.appendChild(replayPanel(request)); }
 
   const card = el("section", "panel list");
   if (request.error) {
@@ -1715,16 +1945,23 @@ function requestDetail(request) {
     card.appendChild(banner);
   }
   const tabs = el("div", "rtabs");
-  for (const [key, label] of [["request", "Request"], ["response", "Response"], ["logs", "Logs" + (request.logs && request.logs.length ? " " + request.logs.length : "")], ["calls", request.calls && request.calls.length ? "Database " + request.calls.length : ""], ["values", request.error ? "Values at the error" + (request.values && request.values.length ? " " + request.values.length : "") : ""], ["stack", request.error ? "Stack" : ""]]) {
+  const flowCount = flowEvents(request).length;
+  const dbCount = (request.calls || []).filter((call) => call.kind !== "http").length;
+  const firstTab = request.trace ? "trace" : flowCount > 0 ? "flow" : "request";
+  for (const [key, label] of [["flow", flowCount > 0 ? "Flow " + flowCount : ""], ["trace", request.trace ? "Trace" : ""], ["request", "Request"], ["response", "Response"], ["logs", "Logs" + (request.logs && request.logs.length ? " " + request.logs.length : "")], ["calls", dbCount ? "Database " + dbCount : ""], ["values", request.error ? "Values at the error" + (request.values && request.values.length ? " " + request.values.length : "") : ""], ["stack", request.error ? "Stack" : ""]]) {
     if (!label) { continue; }
     const tab = button("rtab", label, () => { reqs.tab = key; paint(true); });
-    tab.setAttribute("aria-selected", String((reqs.tab || "request") === key));
+    tab.setAttribute("aria-selected", String((reqs.tab || firstTab) === key));
     tabs.appendChild(tab);
   }
   card.appendChild(tabs);
-  const tab = reqs.tab || "request";
+  const tab = reqs.tab || firstTab;
   const line = (container, label, value, masked) => { const row = el("div", "dline c-fact"); row.append(el("span", "mono muted", label), masked ? badge(value, "mask") : el("span", "mono", value)); container.appendChild(row); };
-  if (tab === "request") {
+  if (tab === "flow") {
+    card.appendChild(flowView(request));
+  } else if (tab === "trace" && request.trace) {
+    card.appendChild(traceView(request));
+  } else if (tab === "request") {
     const rows = el("div", "stack");
     line(rows, request.method, request.path + (request.query ? "?" + request.query : ""));
     for (const [name, value] of Object.entries(request.headers || {})) { line(rows, name, value); }
@@ -1738,18 +1975,24 @@ function requestDetail(request) {
       card.append(rows, el("div", "note", "No body was stored. Bodies are kept only when the application is started with lupa.capture.bodies=true (Spring Boot starter). Query values with a sensitive name are replaced by ***."));
     }
   } else if (tab === "calls") {
-    const calls = request.calls || [];
+    const calls = (request.calls || []).filter((call) => call.kind !== "http");
     const total = calls.reduce((sum, call) => sum + call.ms, 0);
     const seen = new Map();
     for (const call of calls) { seen.set(call.sql, (seen.get(call.sql) || 0) + 1); }
     const repeated = [...seen.entries()].filter(([, times]) => times >= 5).sort((x, y) => y[1] - x[1])[0];
     card.appendChild(el("div", "note", plural(calls.length, "database call") + ", " + total + " ms in total. Only the SQL is kept, never the values bound to it."));
     if (repeated) {
-      card.appendChild(el("div", "rerror", "The same query ran " + repeated[1] + " times: " + repeated[0] + "  This looks like one query per row (N+1)."));
+      const where = (calls.find((call) => call.sql === repeated[0] && call.site) || {}).site;
+      const warning = el("div", "rerror");
+      warning.append(el("b", null, "The same query ran " + repeated[1] + " times in this one request" + (where ? ", from " + where : "") + "."),
+        el("span", "mono", repeated[0]),
+        el("span", "muted", "This is one query per row (N+1). Read the rows with one query that takes all the ids at once (where id in (...)) or a join, and the " + repeated[1] + " calls become one."));
+      card.appendChild(warning);
     }
     for (const call of calls) {
       const row = el("div", "rlog" + (call.error ? " error" : ""));
       row.append(el("span", "mono muted", call.ms + " ms"), el("b", "mono lv", call.kind + (call.rows !== undefined ? " " + call.rows : "")), el("span", "mono", call.sql || "(SQL not known)" + (call.error ? "  " + call.error : "")));
+      if (call.site) { row.appendChild(el("small", "muted mono", call.site)); }
       card.appendChild(row);
     }
   } else if (tab === "logs") {

@@ -79,6 +79,93 @@ public final class RequestLog {
     private final Map<String, Integer> perMinute = new java.util.HashMap<>();
 
     /** How many requests a minute an application's agent may send; the agent drops the rest. */
+    // ---- tracing the next request like this one
+
+    private final Map<String, Map<String, Object>> traces = new HashMap<>();
+    private long traceSequence;
+    static final long TRACE_WAIT_SECONDS = 120;
+
+    /** Asks the application's agents to trace the next request with this endpoint shape. Replaces an earlier command. */
+    public synchronized Map<String, Object> arm(String app, String endpoint, String mode, String className, String method, long from, long to) {
+        Map<String, Object> command = new LinkedHashMap<>();
+        command.put("id", "t" + Long.toString(System.currentTimeMillis(), 36) + (++traceSequence));
+        command.put("app", app);
+        command.put("endpoint", endpoint);
+        command.put("mode", mode);
+        if ("lines".equals(mode)) {
+            command.put("class", className);
+            command.put("method", method);
+            command.put("from", from);
+            command.put("to", to);
+        }
+        command.put("state", "waiting");
+        command.put("createdAt", Instant.now().toString());
+        command.put("expiresAt", Instant.now().plusSeconds(TRACE_WAIT_SECONDS).toString());
+        traces.put(app, command);
+        return command;
+    }
+
+    /** The command an agent should carry out now, or null. */
+    public synchronized Map<String, Object> traceFor(String app) {
+        Map<String, Object> command = traceState(app);
+        return command != null && "waiting".equals(command.get("state")) ? command : null;
+    }
+
+    /** The latest command for the application, with its state brought up to date. */
+    public synchronized Map<String, Object> traceState(String app) {
+        Map<String, Object> command = traces.get(app);
+        if (command != null && "waiting".equals(command.get("state")) && Instant.now().isAfter(Instant.parse(String.valueOf(command.get("expiresAt"))))) {
+            command.put("state", "expired");
+        }
+        return command;
+    }
+
+    /** What an agent sent back from a trace: sizes are bounded, text is clipped. */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> trace(Map<String, Object> sent) {
+        Map<String, Object> trace = new LinkedHashMap<>();
+        trace.put("id", clip(Json.string(sent, "id", ""), 40));
+        trace.put("mode", "lines".equals(Json.string(sent, "mode", "")) ? "lines" : "tree");
+        trace.put("endpoint", clip(Json.string(sent, "endpoint", ""), 200));
+        if (Boolean.TRUE.equals(sent.get("truncated"))) {
+            trace.put("truncated", true);
+        }
+        List<Object> nodes = new ArrayList<>();
+        if (sent.get("nodes") instanceof List) {
+            for (Object item : (List<Object>) sent.get("nodes")) {
+                if (item instanceof List && nodes.size() < 3000 && ((List<Object>) item).size() >= 7) {
+                    List<Object> node = (List<Object>) item;
+                    nodes.add(List.of(Math.round(num(node.get(0))), clip(String.valueOf(node.get(1)), 200), clip(String.valueOf(node.get(2)), 120),
+                            Math.round(num(node.get(3))), Math.round(num(node.get(4))), Math.round(num(node.get(5))), Math.round(num(node.get(6)))));
+                }
+            }
+        }
+        trace.put("nodes", nodes);
+        List<Object> lines = new ArrayList<>();
+        if (sent.get("lines") instanceof List) {
+            for (Object item : (List<Object>) sent.get("lines")) {
+                if (item instanceof List && lines.size() < 2000 && ((List<Object>) item).size() >= 4) {
+                    List<Object> hit = (List<Object>) item;
+                    List<Object> vars = new ArrayList<>();
+                    if (hit.get(3) instanceof List) {
+                        for (Object variable : (List<Object>) hit.get(3)) {
+                            if (variable instanceof List && ((List<Object>) variable).size() >= 2 && vars.size() < 30) {
+                                vars.add(List.of(clip(String.valueOf(((List<Object>) variable).get(0)), 80), clip(String.valueOf(((List<Object>) variable).get(1)), 300)));
+                            }
+                        }
+                    }
+                    lines.add(List.of(Math.round(num(hit.get(0))), clip(String.valueOf(hit.get(1)), 200), Math.round(num(hit.get(2))), vars));
+                }
+            }
+        }
+        trace.put("lines", lines);
+        return trace;
+    }
+
+    private static double num(Object value) {
+        return value instanceof Number ? ((Number) value).doubleValue() : 0;
+    }
+
     public synchronized int perMinute(String app) {
         return perMinute.getOrDefault(app, DEFAULT_PER_MINUTE);
     }
@@ -232,6 +319,15 @@ public final class RequestLog {
         if (sent.get("calls") instanceof List) {
             request.put("calls", calls((List<Object>) sent.get("calls")));
         }
+        if (sent.get("trace") instanceof Map) {
+            Map<String, Object> trace = trace((Map<String, Object>) sent.get("trace"));
+            request.put("trace", trace);
+            Map<String, Object> command = traces.get(app);
+            if (command != null && trace.get("id").equals(command.get("id")) && "waiting".equals(command.get("state"))) {
+                command.put("state", "captured");
+                command.put("requestId", request.get("id"));
+            }
+        }
         if (request.get("ms") instanceof Number && ((Number) request.get("ms")).longValue() >= slowMs(app)) {
             request.put("slow", true);
         }
@@ -346,6 +442,70 @@ public final class RequestLog {
         return null;
     }
 
+    /** A path with the parts that change from request to request replaced, so /orders/7 and /orders/8 are one endpoint. */
+    static String endpoint(Object method, Object path) {
+        String shape = String.valueOf(path).replaceAll("/[0-9]+(?=/|$)", "/{id}")
+                .replaceAll("/[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}(?=/|$)", "/{id}");
+        return method + " " + shape;
+    }
+
+    /**
+     * The database queries of an application's stored requests, put together: how often each ran, how long it took
+     * in all, and whether one request ran it over and over. The worst by total time come first.
+     */
+    @SuppressWarnings("unchecked")
+    public synchronized List<Map<String, Object>> queries(String app, int limit) {
+        Map<String, Map<String, Object>> by = new LinkedHashMap<>();
+        for (Map<String, Object> request : recent) {
+            if (!app.equals(request.get("app")) || !(request.get("calls") instanceof List)) {
+                continue;
+            }
+            Map<String, Integer> inThisRequest = new HashMap<>();
+            for (Object item : (List<Object>) request.get("calls")) {
+                Map<String, Object> call = (Map<String, Object>) item;
+                String sql = Json.string(call, "sql", "");
+                if (sql.isEmpty() || "http".equals(Json.string(call, "kind", ""))) {
+                    continue;
+                }
+                Map<String, Object> entry = by.computeIfAbsent(sql, key -> {
+                    Map<String, Object> created = new LinkedHashMap<>();
+                    created.put("sql", key);
+                    created.put("kind", Json.string(call, "kind", ""));
+                    created.put("calls", 0L);
+                    created.put("totalMs", 0L);
+                    created.put("maxMs", 0L);
+                    created.put("requests", 0L);
+                    created.put("mostInOneRequest", 0L);
+                    created.put("endpoints", new java.util.TreeSet<String>());
+                    return created;
+                });
+                long ms = Json.number(call, "ms", 0);
+                entry.put("calls", (Long) entry.get("calls") + 1);
+                entry.put("totalMs", (Long) entry.get("totalMs") + ms);
+                entry.put("maxMs", Math.max((Long) entry.get("maxMs"), ms));
+                if (!entry.containsKey("site") && !Json.string(call, "site", "").isEmpty()) {
+                    entry.put("site", Json.string(call, "site", ""));
+                }
+                if (((java.util.Set<String>) entry.get("endpoints")).size() < 5) {
+                    ((java.util.Set<String>) entry.get("endpoints")).add(endpoint(request.get("method"), request.get("path")));
+                }
+                int times = inThisRequest.merge(sql, 1, Integer::sum);
+                if (times == 1) {
+                    entry.put("requests", (Long) entry.get("requests") + 1);
+                }
+                entry.put("mostInOneRequest", Math.max((Long) entry.get("mostInOneRequest"), (long) times));
+            }
+        }
+        List<Map<String, Object>> found = new ArrayList<>(by.values());
+        for (Map<String, Object> entry : found) {
+            entry.put("endpoints", new ArrayList<>((java.util.Set<String>) entry.get("endpoints")));
+            entry.put("oneByOne", (Long) entry.get("mostInOneRequest") >= 5 && "query".equals(entry.get("kind")));
+        }
+        found.sort((a, b) -> Long.compare((Long) b.get("totalMs"), (Long) a.get("totalMs")) != 0
+                ? Long.compare((Long) b.get("totalMs"), (Long) a.get("totalMs")) : Long.compare((Long) b.get("calls"), (Long) a.get("calls")));
+        return found.size() > limit ? new ArrayList<>(found.subList(0, limit)) : found;
+    }
+
     /** What the screen shows about an application's requests as a whole. */
     public synchronized Map<String, Object> overview(String app) {
         long count = 0;
@@ -446,11 +606,17 @@ public final class RequestLog {
                 call.put("kind", clip(Json.string(source, "kind", ""), 10));
                 call.put("sql", clip(Json.string(source, "sql", ""), 500));
                 call.put("ms", Math.max(0, Math.round(Json.number(source, "ms", 0))));
+                if (source.containsKey("at")) {
+                    call.put("at", Math.max(0, Math.round(Json.number(source, "at", 0))));
+                }
                 if (source.containsKey("rows")) {
                     call.put("rows", Math.round(Json.number(source, "rows", 0)));
                 }
                 if (!Json.string(source, "error", "").isEmpty()) {
                     call.put("error", clip(Json.string(source, "error", ""), 200));
+                }
+                if (!Json.string(source, "site", "").isEmpty()) {
+                    call.put("site", clip(Json.string(source, "site", ""), 200));
                 }
                 calls.add(call);
             }
@@ -470,6 +636,9 @@ public final class RequestLog {
                 line.put("level", clip(Json.string(source, "level", ""), 10).toUpperCase(Locale.ROOT));
                 line.put("logger", clip(Json.string(source, "logger", ""), 200));
                 line.put("text", clip(Json.string(source, "text", ""), 500));
+                if (!Json.string(source, "site", "").isEmpty()) {
+                    line.put("site", clip(Json.string(source, "site", ""), 200));
+                }
                 lines.add(line);
             }
         }

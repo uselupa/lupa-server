@@ -218,6 +218,7 @@ public final class HttpApi {
         java.util.Set<String> describe = wantedOutlines.remove(app);
         respond(exchange, 200, Json.write(Json.object("probes", wanted, "capture", capture, "perMinute", requestLog == null ? 1200 : requestLog.perMinute(app),
                 "slowMs", requestLog == null ? 800 : requestLog.slowMs(app),
+                "trace", requestLog == null || requestLog.traceFor(app) == null ? "" : requestLog.traceFor(app),
                 "describe", describe == null ? new ArrayList<>() : new ArrayList<>(describe))));
     }
 
@@ -705,6 +706,37 @@ public final class HttpApi {
             }
             audit.record(account.name, on ? "requests.pick" : "requests.unpick", Json.string(request, "id", ""));
             respond(exchange, 200, Json.write(kept.get(Json.string(request, "id", ""))));
+        } else if ("POST".equals(method) && "/requests/trace".equals(path)) {
+            Map<String, Object> request = Json.parseObject(body(exchange));
+            String app = Json.string(request, "app", "");
+            if (!ProbeBook.validApp(app) || !account.changes(app)) {
+                respond(exchange, ProbeBook.validApp(app) ? 403 : 400, error(ProbeBook.validApp(app) ? "you are not allowed to change this application" : "say which application"));
+                return;
+            }
+            String endpoint = Json.string(request, "endpoint", "");
+            String mode = "lines".equals(Json.string(request, "mode", "")) ? "lines" : "tree";
+            if (endpoint.isEmpty() || endpoint.length() > 200 || !endpoint.matches("[A-Z]+ /.*")) {
+                respond(exchange, 400, error("'endpoint' must look like GET /orders/{id}"));
+                return;
+            }
+            String className = Json.string(request, "class", "");
+            String member = Json.string(request, "method", "");
+            long from = Json.number(request, "from", 0);
+            long to = Json.number(request, "to", 0);
+            if ("lines".equals(mode) && (!className.matches("[\\w.$]+") || !member.matches("[\\w$<>]+") || from < 1 || to < from || to - from > 400)) {
+                respond(exchange, 400, error("lines need a class, a method and a range of at most 400 lines"));
+                return;
+            }
+            audit.record(account.name, "requests.trace", app + " " + endpoint + " " + mode + ("lines".equals(mode) ? " " + className + "." + member : ""));
+            respond(exchange, 200, Json.write(kept.arm(app, endpoint, mode, className, member, from, to)));
+        } else if ("GET".equals(method) && "/requests/trace".equals(path)) {
+            String app = query.getOrDefault("app", "");
+            if (app.isEmpty() || !account.sees(app)) {
+                respond(exchange, app.isEmpty() ? 400 : 403, error(app.isEmpty() ? "say which application" : "you are not allowed to read this application"));
+                return;
+            }
+            Map<String, Object> state = kept.traceState(app);
+            respond(exchange, 200, Json.write(state == null ? Json.object() : state));
         } else if ("POST".equals(method) && "/requests/settings".equals(path)) {
             Map<String, Object> request = Json.parseObject(body(exchange));
             if (request.containsKey("days")) {
@@ -775,6 +807,14 @@ public final class HttpApi {
             kept.capture(app, on);
             audit.record(account.name, on ? "requests.start" : "requests.stop", app);
             respond(exchange, 200, Json.write(kept.overview(app)));
+        } else if ("GET".equals(method) && "/requests/queries".equals(path)) {
+            String app = query.getOrDefault("app", "");
+            if (app.isEmpty() || !account.sees(app)) {
+                respond(exchange, app.isEmpty() ? 400 : 403, error(app.isEmpty() ? "say which application" : "you are not allowed to read this application"));
+                return;
+            }
+            audit(account, "requests.queries", "app=" + app);
+            respond(exchange, 200, lines(kept.queries(app, 50)));
         } else if ("GET".equals(method) && "/requests".equals(path)) {
             String app = query.getOrDefault("app", "");
             if (app.isEmpty() || !account.sees(app)) {

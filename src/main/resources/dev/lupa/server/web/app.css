@@ -385,3 +385,33 @@ button.way.on { background: var(--brand); border-color: var(--brand); color: var
 .rform { display: grid; gap: 10px; max-width: 520px; margin: 10px 0; }
 .rform label { display: grid; gap: 4px; font-size: 13px; }
 .rform label.rcheck { display: flex; align-items: center; gap: 8px; }
+.rquery { padding: 10px 0; border-top: 1px solid var(--line); display: grid; gap: 4px; }
+.rquery .mono { overflow-wrap: anywhere; }
+.keep input[type=number] { width: 96px; }
+
+.rsummary { padding: 14px 18px; display: grid; gap: 8px; }
+.rsummary .rsum { display: flex; gap: 12px; align-items: baseline; justify-content: space-between; }
+.rsummary .rsum span { max-width: 80ch; }
+
+.rflow { display: grid; gap: 2px; padding: 8px 0; }
+.rflow .note { padding: 0 18px 10px; }
+.rfl { display: grid; grid-template-columns: 90px 64px 1fr; gap: 10px; padding: 8px 18px; border-top: 1px solid var(--line, rgba(255,255,255,.07)); align-items: baseline; }
+.rfl .rbody { display: grid; gap: 2px; }
+.rfl .rtag { font-size: 11px; opacity: .8; }
+.rfl.http .rtag { color: #7cc4ff; }
+.rfl.db .rtag { color: #b9a3ff; }
+.rfl.bad { background: rgba(255, 90, 110, .08); }
+.rfl.bad .rtag { color: #ff7a8a; }
+
+.rtracebar { display: flex; gap: 14px; align-items: center; justify-content: space-between; padding: 12px 18px; }
+.rtrace { padding: 8px 0; }
+.rtrace .note { padding: 0 18px 10px; }
+.rnode { display: grid; grid-template-columns: minmax(220px, 40%) 70px 1fr auto; gap: 10px; align-items: center; padding: 5px 18px; border-top: 1px solid var(--line, rgba(255,255,255,.06)); }
+.rnode .rbar { display: block; height: 6px; border-radius: 3px; background: #b9a3ff; min-width: 2px; }
+.rnode .rname small { margin-left: 6px; }
+.rtitle { padding: 6px 18px 10px; }
+.rcode { display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 10px; padding: 2px 18px; opacity: .45; white-space: pre; }
+.rcode.ran { opacity: 1; background: rgba(185, 163, 255, .07); }
+.rcode .rno { text-align: right; }
+.rcode .rtxt { overflow: hidden; text-overflow: ellipsis; }
+.rcode .rvals { grid-column: 2; color: #7cc4ff; white-space: normal; padding-bottom: 4px; }
