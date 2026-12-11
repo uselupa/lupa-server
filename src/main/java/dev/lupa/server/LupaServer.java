@@ -17,6 +17,7 @@ import dev.lupa.server.api.Users;
 import dev.lupa.server.audit.AuditLog;
 import dev.lupa.server.events.EventLog;
 import dev.lupa.server.probes.ProbeBook;
+import dev.lupa.server.requests.RequestLog;
 import dev.lupa.server.storage.JsonLines;
 
 /**
@@ -27,11 +28,14 @@ import dev.lupa.server.storage.JsonLines;
  * java -jar lupa-server.jar [--port 7400] [--bind 127.0.0.1] [--data ./lupa-data]
  *                           [--user name:token[:apps[:read]]]... [--users-file file] [--agent-key key]
  *                           [--tls-keystore file.p12] [--keep-events 100000]
+ *                           [--request-days 5] [--keep-requests 50000]
  * </pre>
  *
  * With {@code --tls-keystore} the server speaks HTTPS; the keystore is PKCS12 and its password
  * comes from the LUPA_TLS_PASSWORD environment variable. A users file is read again whenever it
  * changes. {@code --keep-events} is how many captured events stay on disk; older ones are dropped.
+ * Web requests that applications report are kept for {@code --request-days} days (default 5, at most 30)
+ * and at most {@code --keep-requests} of them.
  * {@code --sources /path/to/checkout} (several, separated by commas; or LUPA_SOURCES) lets the web
  * screen show the watched application's source files, so a watch can be put on the line itself.
  *
@@ -59,6 +63,8 @@ public final class LupaServer {
         users.add(System.getenv("LUPA_USERS"));
         Path keystore = null;
         int keepEvents = 100_000;
+        int requestDays = 5;
+        int keepRequests = 50_000;
         String sources = System.getenv("LUPA_SOURCES");
         for (int i = 0; i + 1 < args.length; i += 2) {
             switch (args[i]) {
@@ -72,6 +78,8 @@ public final class LupaServer {
                 case "--users-file": users.file(Path.of(args[i + 1])); break;
                 case "--tls-keystore": keystore = Path.of(args[i + 1]); break;
                 case "--keep-events": keepEvents = Math.max(1000, Integer.parseInt(args[i + 1])); break;
+                case "--request-days": requestDays = Math.max(1, Math.min(RequestLog.MAX_DAYS, Integer.parseInt(args[i + 1]))); break;
+                case "--keep-requests": keepRequests = Math.max(100, Integer.parseInt(args[i + 1])); break;
                 case "--agent-key": agentKey = args[i + 1]; break;
                 default:
                     System.err.println("unknown option " + args[i]);
@@ -114,6 +122,7 @@ public final class LupaServer {
                 new AuditLog(new JsonLines(data.resolve("audit.jsonl"))),
                 new AgentDirectory(), users, accounts, agentKey);
         api.sources(new dev.lupa.server.sources.Sources(sources));
+        api.requests(new RequestLog(new JsonLines(data.resolve("requests.jsonl")), new JsonLines(data.resolve("request-settings.jsonl")), requestDays, keepRequests));
         // Connecting the programs running on this machine from the web screen: on by default only
         // when nobody else can reach the server.
         boolean local = "127.0.0.1".equals(bind) || "localhost".equals(bind) || "::1".equals(bind);

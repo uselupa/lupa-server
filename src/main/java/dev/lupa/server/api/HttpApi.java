@@ -25,6 +25,7 @@ import dev.lupa.server.agents.AgentDirectory;
 import dev.lupa.server.audit.AuditLog;
 import dev.lupa.server.events.EventLog;
 import dev.lupa.server.probes.ProbeBook;
+import dev.lupa.server.requests.RequestLog;
 
 /**
  * The server's HTTP interface.
@@ -39,6 +40,11 @@ import dev.lupa.server.probes.ProbeBook;
  *   GET    /probes          all probes with per-agent status
  *   DELETE /probes/{id}     remove a probe everywhere
  *   GET    /events          captured values (?app=..&amp;probe=..&amp;limit=..)
+ *   GET    /requests        the web requests an application served, newest first (?app=..&status=5xx|4xx|error|ok&method=..&q=..&since=..&limit=..)
+ *   GET    /requests/{id}   one request with everything that was kept
+ *   GET    /requests/settings?app=..   whether requests are kept, for how many days, how many there are
+ *   POST   /requests/settings          {app, capture} start or stop keeping an application's requests
+ *   POST   /requests/settings          {days} how many days requests are kept (administrators only, 1 to 14)
  *   GET    /audit           who created, removed and read what
  *   GET    /me              the user behind the token and what they may do
  *   GET    /classes         class names of an application that match ?q=, for picking one
@@ -52,6 +58,7 @@ public final class HttpApi {
 
     private static final int MAX_BODY = 1_000_000;
     private static final int MAX_EVENTS_PER_SYNC = 500;
+    private static final int MAX_REQUESTS_PER_SYNC = 500;
 
     private final ProbeBook probes;
     private final EventLog events;
@@ -64,6 +71,7 @@ public final class HttpApi {
     private final Map<String, java.util.TreeSet<String>> classesByApp = new java.util.concurrent.ConcurrentHashMap<>();
     private final String agentKey;
     private final Map<String, Long> lastRead = new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile RequestLog requestLog;
 
     public HttpApi(ProbeBook probes, EventLog events, AuditLog audit, AgentDirectory agents,
                    Users users, Accounts accounts, String agentKey) {
@@ -92,6 +100,7 @@ public final class HttpApi {
         server.createContext("/agent/host", exchange -> guarded(exchange, () -> host(exchange)));
         server.createContext("/probes", exchange -> guarded(exchange, () -> probes(exchange)));
         server.createContext("/events", exchange -> guarded(exchange, () -> events(exchange)));
+        server.createContext("/requests", exchange -> guarded(exchange, () -> requests(exchange)));
         server.createContext("/audit", exchange -> guarded(exchange, () -> audit(exchange)));
         server.createContext("/me", exchange -> guarded(exchange, () -> me(exchange)));
         server.createContext("/classes", exchange -> guarded(exchange, () -> classes(exchange)));
@@ -187,6 +196,16 @@ public final class HttpApi {
                 accepted++;
             }
         }
+        RequestLog kept = requestLog;
+        boolean capture = kept != null && kept.capturing(app);
+        if (capture) {
+            int taken = 0;
+            for (Object item : Json.list(request, "requests")) {
+                if (item instanceof Map && taken++ < MAX_REQUESTS_PER_SYNC) {
+                    kept.add(app, agent, host, (Map<String, Object>) item);
+                }
+            }
+        }
         List<Object> wanted = new ArrayList<>();
         for (Map<String, Object> probe : probes.active(app, agent)) {
             long remaining = Math.max(1, Duration.between(Instant.now(), Instant.parse(Json.string(probe, "expiresAt", ""))).getSeconds());
@@ -196,7 +215,8 @@ public final class HttpApi {
                     "rate", probe.getOrDefault("rate", 10L), "maxHits", probe.get("maxHits"), "ttl", remaining));
         }
         java.util.Set<String> describe = wantedOutlines.remove(app);
-        respond(exchange, 200, Json.write(Json.object("probes", wanted, "describe", describe == null ? new ArrayList<>() : new ArrayList<>(describe))));
+        respond(exchange, 200, Json.write(Json.object("probes", wanted, "capture", capture,
+                "describe", describe == null ? new ArrayList<>() : new ArrayList<>(describe))));
     }
 
     // ---- people and tools
@@ -218,6 +238,11 @@ public final class HttpApi {
     private dev.lupa.server.sources.Sources sources = new dev.lupa.server.sources.Sources(null);
 
     /** Where the watched applications' source files are, if the server was told. */
+    /** Keeps the web requests applications report. Without it, requests are accepted and dropped. */
+    public void requests(RequestLog configured) {
+        this.requestLog = configured;
+    }
+
     public void sources(dev.lupa.server.sources.Sources configured) {
         this.sources = configured;
     }
@@ -635,6 +660,91 @@ public final class HttpApi {
             lastRead.put(reading, last);
         }
         respond(exchange, 200, lines(events.latest(query.get("app"), query.get("probe"), limit)));
+    }
+
+    private void requests(HttpExchange exchange) throws IOException {
+        User account = user(exchange);
+        if (account == null) {
+            return;
+        }
+        RequestLog kept = requestLog;
+        if (kept == null) {
+            respond(exchange, 404, error("this server does not keep requests"));
+            return;
+        }
+        String method = exchange.getRequestMethod();
+        String path = exchange.getRequestURI().getPath();
+        Map<String, String> query = query(exchange);
+        if ("GET".equals(method) && "/requests/settings".equals(path)) {
+            String app = query.getOrDefault("app", "");
+            if (!account.sees(app)) {
+                respond(exchange, 403, error("you are not allowed to read this application"));
+                return;
+            }
+            respond(exchange, 200, Json.write(kept.overview(app)));
+        } else if ("POST".equals(method) && "/requests/settings".equals(path)) {
+            Map<String, Object> request = Json.parseObject(body(exchange));
+            if (request.containsKey("days")) {
+                int days = (int) Json.number(request, "days", 0);
+                if (!account.seesEverything() || !account.write) {
+                    respond(exchange, 403, error("only an administrator, who sees every application and may change them, can set how long requests are kept"));
+                    return;
+                }
+                if (days < 1 || days > RequestLog.MAX_DAYS) {
+                    respond(exchange, 400, error("'days' must be from 1 to " + RequestLog.MAX_DAYS));
+                    return;
+                }
+                kept.keepDays(days);
+                audit.record(account.name, "requests.retention", "days=" + days);
+                respond(exchange, 200, Json.write(Json.object("days", kept.days())));
+                return;
+            }
+            String app = Json.string(request, "app", "");
+            if (!ProbeBook.validApp(app) || !(request.get("capture") instanceof Boolean)) {
+                respond(exchange, 400, error("'app' and a true or false 'capture' are required"));
+                return;
+            }
+            if (!account.changes(app)) {
+                respond(exchange, 403, error("you are not allowed to change this application"));
+                return;
+            }
+            boolean on = (Boolean) request.get("capture");
+            kept.capture(app, on);
+            audit.record(account.name, on ? "requests.start" : "requests.stop", app);
+            respond(exchange, 200, Json.write(kept.overview(app)));
+        } else if ("GET".equals(method) && "/requests".equals(path)) {
+            String app = query.getOrDefault("app", "");
+            if (app.isEmpty() || !account.sees(app)) {
+                respond(exchange, app.isEmpty() ? 400 : 403, error(app.isEmpty()
+                        ? "say which application: /requests?app=..." : "you are not allowed to read this application"));
+                return;
+            }
+            int limit = (int) Math.max(1, Math.min(500, parse(query.get("limit"), 100)));
+            audit(account, "requests.read", "app=" + app + " status=" + query.getOrDefault("status", "*"));
+            respond(exchange, 200, lines(kept.list(app, query.getOrDefault("status", ""), query.getOrDefault("method", ""),
+                    query.getOrDefault("q", ""), query.getOrDefault("since", ""), limit)));
+        } else if ("GET".equals(method) && path.startsWith("/requests/")) {
+            Map<String, Object> found = kept.get(path.substring("/requests/".length()));
+            if (found == null || !account.sees(Json.string(found, "app", ""))) {
+                respond(exchange, 404, error("no such request, or it was removed because it is old"));
+                return;
+            }
+            audit(account, "requests.open", "id=" + found.get("id") + " app=" + found.get("app"));
+            respond(exchange, 200, Json.write(found));
+        } else {
+            respond(exchange, 405, error("unsupported request"));
+        }
+    }
+
+    /** Reading requests is recorded, at most once a minute for the same person and kind of reading. */
+    private void audit(User account, String action, String detail) {
+        String reading = account.name + '|' + action + '|' + detail;
+        long now = System.currentTimeMillis();
+        Long last = lastRead.get(reading);
+        if (last == null || now - last > 60_000) {
+            lastRead.put(reading, now);
+            audit.record(account.name, action, detail);
+        }
     }
 
     private void audit(HttpExchange exchange) throws IOException {

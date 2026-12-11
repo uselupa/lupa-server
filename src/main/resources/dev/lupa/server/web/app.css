@@ -307,7 +307,23 @@ summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 .problem { padding: 8px 12px; border-radius: var(--rs); color: var(--err); border: 1px solid var(--err); font-size: 13px; }
 .fine { color: var(--muted); font-size: 13px; max-width: 78ch; }
 .ways { display: flex; gap: 8px; flex-wrap: wrap; }
+.wayrow { display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin: 6px 0; }
+.waygroup { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 13px; font-weight: 600; }
+.waypick { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: 500 14px var(--sans, inherit); min-width: 230px; }
+.waypick:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
 .copybox { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; border-radius: var(--rs); background: var(--bg); border: 1px solid var(--line); }
 .copybox pre { flex: 1; margin: 0; white-space: pre-wrap; word-break: break-all; font: 500 13px/1.55 var(--mono); color: var(--text); }
 button.way { border-radius: 999px; padding: 6px 14px; font-size: 13px; color: var(--muted); }
 button.way.on { background: var(--brand); border-color: var(--brand); color: var(--ink); font-weight: 700; }
+
+/* ---- requests ---- */
+.arow.rrow { grid-template-columns: 84px minmax(0, 1fr) 80px 80px; }
+.arow.rrow:not(.head) { cursor: pointer; }
+.arow.rrow:not(.head):hover, .arow.rrow:not(.head):focus-visible { background: var(--raised); outline: 0; }
+.arow.rrow .t b { font-family: var(--mono); font-weight: 700; }
+.arow.rrow .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12.5px; }
+.arow.rrow .t small { display: block; font-family: var(--ui); }
+.dline.c-fact { grid-template-columns: 110px minmax(0, 1fr); }
+.dline.c-fact > * { white-space: normal; overflow-wrap: anywhere; }
+.stackbox { margin: 0; padding: 12px; background: var(--bg); border-radius: var(--rs); font: 12px/1.5 var(--mono); overflow: auto; max-height: 360px; white-space: pre; }
+.empty.bad { color: var(--err); }

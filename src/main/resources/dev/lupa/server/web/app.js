@@ -5,11 +5,12 @@
 
 let token = null, me = null, timer = null, setup = false;
 let apps = [], probes = [];
-let view = { name: "home" };          // home | class | all
+let view = { name: "home" };          // home | class | all | requests
 let cls = null;                        // the open class: { name, source, outline }
 let sel = null;                        // selected lines: { from, to }
 let runs = [], runsFor = null, runId = null, runMode = "path";
 let whose = "mine", drawerTab = "instances", searchTimer = null, dragging = false, painted = "";
+const reqs = { app: "", status: "", method: "", q: "", list: [], info: null, open: null, loaded: false, failure: "", waiting: false };
 const all = { whose: "everyone", state: "", cls: "", by: "", search: "", shown: 40, picked: new Set() };
 
 const $ = (id) => document.getElementById(id);
@@ -80,12 +81,12 @@ function state(probe) {
   const failed = probe.agents.find((agent) => agent.status === "FAILED");
   const moved = probe.agents.map((agent) => agent.note || "").find((note) => note.includes("watching line"));
   if (probe.status === "EXPIRED") { return { key: "finished", word: "Finished", done: true, text: probe.hits === 0 ? "Nothing ran through it." : probe.ended === "limit" ? "It captured what it was asked to." : "Its time ran out." }; }
-  if (probe.agents.length === 0) { return { key: "waiting", word: "Waiting", say: true, text: "Waiting for an instance to pick it up." }; }
+  if (probe.agents.length === 0) { return { key: "waiting", word: "Waiting", say: true, text: "Sent to the application. This takes a few seconds. If it stays like this for more than 30 seconds, check that the application shows as running at the top." }; }
   if (statuses.includes("LINE_NOT_FOUND")) { return { key: "problem", word: "Problem", done: true, say: true, text: "There is no code on line " + probe.line + ". This file may differ from what is running." }; }
   if (failed) { return { key: "problem", word: "Problem", done: true, say: true, text: "Could not be applied: " + (failed.note || "the application refused the change") + "." }; }
   if (statuses.every((status) => status === "EXPIRED")) { return { key: "finished", word: "Finished", done: true, text: "It captured what it was asked to." }; }
-  if (probe.hits === 0 && statuses.includes("PENDING")) { return { key: "waiting", word: "Waiting", say: true, text: "The application has not used this class yet." }; }
-  if (probe.hits === 0) { return { key: "ready", word: "Ready", text: moved ? "Ready (" + moved + "). Nothing has run through it yet." : "Ready. Nothing has run through it yet." }; }
+  if (probe.hits === 0 && statuses.includes("PENDING")) { return { key: "waiting", word: "Waiting", say: true, text: "Installed. The application has not run this class yet, so nothing can be shown. Use the application so this code runs, for example call the endpoint that reaches it. The values appear here by themselves." }; }
+  if (probe.hits === 0) { return { key: "ready", word: "Ready", text: moved ? "Ready (" + moved + "). Nothing has run through it yet. Use the application so this code runs." : "Ready. Nothing has run through it yet. Use the application so this code runs." }; }
   return { key: "capturing", word: "Capturing", text: moved || "Capturing." };
 }
 
@@ -182,7 +183,7 @@ const watchOpen = () => (view.name === "class" && view.watchId ? probes.find((pr
 
 function go(next) {
   view = next;
-  const hash = next.name === "class" ? "#/class/" + encodeURIComponent(next.className) + (next.watchId ? "/" + encodeURIComponent(next.watchId) : "") : next.name === "all" ? "#/all" : next.name === "connect" ? "#/connect" : "#/";
+  const hash = next.name === "class" ? "#/class/" + encodeURIComponent(next.className) + (next.watchId ? "/" + encodeURIComponent(next.watchId) : "") : next.name === "all" ? "#/all" : next.name === "requests" ? "#/requests" : next.name === "connect" ? "#/connect" : "#/";
   if (location.hash !== hash) { history.pushState(null, "", hash); }
   mount();
 }
@@ -191,6 +192,7 @@ function fromHash() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
   if (parts[0] === "class" && parts[1]) { return { name: "class", className: parts[1], watchId: parts[2] || null }; }
   if (parts[0] === "all") { return { name: "all" }; }
+  if (parts[0] === "requests") { return { name: "requests" }; }
   if (parts[0] === "connect") { return { name: "connect" }; }
   return { name: "home" };
 }
@@ -225,6 +227,7 @@ async function mount() {
     if (runsFor !== view.watchId) { runs = []; runsFor = view.watchId; runId = null; runMode = "path"; }
     await loadRuns();
   }
+  if (view.name === "requests") { await loadRequests(); }
   paint(true);
 }
 
@@ -279,6 +282,7 @@ async function refresh() {
     }
     probes = await api("/probes");
     if (view.name === "class") { await loadRuns(); }
+    if (view.name === "requests") { await loadRequests(); }
     if (connecting()) { await loadFound(); }
     const app = apps.find((candidate) => candidate.app === currentApp());
     const online = app ? app.agents.filter((agent) => agent.online).length : 0;
@@ -296,23 +300,25 @@ async function refresh() {
 // Draws the current view again, but only when what it shows has changed, so that a refresh every
 // few seconds does not disturb a selection or a field being typed in.
 function paint(force) {
-  const signature = JSON.stringify([view, currentApp(), apps.length, connecting() && [found, way, joining], whose, runMode, runId, runs.length, all.whose, all.state, all.cls, all.by, all.search, all.shown, [...all.picked],
+  const signature = JSON.stringify([view, currentApp(), reqs.list.length, reqs.list[0] && reqs.list[0].id, reqs.status, reqs.method, reqs.open && reqs.open.id, reqs.info && [reqs.info.capturing, reqs.info.count], reqs.failure, apps.length, connecting() && [found, way, place, joining], whose, runMode, runId, runs.length, all.whose, all.state, all.cls, all.by, all.search, all.shown, [...all.picked],
     sel && [sel.from, sel.to], cls && [cls.name, Boolean(cls.source), Boolean(cls.outline)], appProbes().map((probe) => [probe.id, probe.hits, state(probe).key, left(probe)])]);
   if (signature === painted && !force) { return; }
   painted = signature;
   const typing = !force && document.activeElement && /^(INPUT|SELECT)$/.test(document.activeElement.tagName) && $("view").contains(document.activeElement);
   if (typing && connecting()) { return; }
+  if (typing && view.name === "requests") { fill(); return; }
   if (typing && view.name !== "class") { fill(); return; }
   if (typing) { return; }
   const box = $("view");
   const top = window.scrollY;
-  box.replaceChildren(connecting() ? connectView() : view.name === "class" ? classView() : view.name === "all" ? allView() : homeView());
+  box.replaceChildren(connecting() ? connectView() : view.name === "class" ? classView() : view.name === "all" ? allView() : view.name === "requests" ? requestsView() : homeView());
   window.scrollTo(0, top);
 }
 
 // Home and All watches keep their search field while typing; only their lists are drawn again.
 function fill() {
   if (view.name === "home" && $("home-lists")) { $("home-lists").replaceWith(homeLists()); }
+  if (view.name === "requests" && $("req-list")) { $("req-list").replaceWith(requestList()); }
   if (view.name === "all" && $("all-list")) { $("all-list").replaceWith(allList()); }
 }
 
@@ -409,7 +415,7 @@ function guide(at) {
 
 // ---- connecting an application ----
 
-let found = null, way = "any", joining = null;
+let found = null, way = "jar", place = "machine", joining = null;
 const NAMES = {};   // the name typed for each process, kept while the list is drawn again
 
 // The screen for connecting is shown when someone asks for it, and by itself while nothing is connected.
@@ -554,19 +560,69 @@ function connectView() {
   agentBox.appendChild(copyBox("./lupa-agent/lupa agent --server " + address + " --key " + key));
   page.appendChild(agentBox);
 
-  const ways = {
-    any: ["Any program, one command", "Unpack lupa-agent.zip next to the program and put lupa run in front of the command you already use. It works the same for Java and for Python, and for a command that starts both.",
-      "./lupa-agent/lupa run --server " + address + " --app my-app --key " + key + " -- java -jar my-app.jar\n\n# the same for anything else you start:\n#   ... -- python app.py\n#   ... -- uvicorn main:app --workers 4\n#   ... -- python manage.py runserver\n#   ... -- ./start.sh"],
-    docker: ["Docker, Kubernetes", "Copy the lupa-agent folder into the image and start the program through it. Inside a container this machine is not 127.0.0.1: use the server's address as the container sees it.",
-      "COPY lupa-agent /lupa\nENV LUPA_SERVER=" + address + " LUPA_APP=my-app LUPA_AGENT_KEY=" + key + "\nENTRYPOINT [\"/lupa/lupa\", \"run\", \"--\", \"java\", \"-jar\", \"/app/my-app.jar\"]"],
-    spring: ["Spring Boot, in the build", "If you would rather have it in the project: add the starter and two lines to application.properties. No start command changes.",
-      "<dependency>\n  <groupId>dev.lupa</groupId>\n  <artifactId>lupa-spring-boot-starter</artifactId>\n  <version>0.18.0</version>\n</dependency>\n\nlupa.server=" + address + "\nlupa.key=" + key],
-  };
+  const py = "Needs Python 3.12 or newer. ";
+  const ways = [
+    ["Java and Kotlin", [
+      ["jar", "Jar: Spring Boot, Quarkus, Micronaut, Ktor, Kotlin", "Build the jar as you always do and put lupa run in front of the command you already use. Nothing else changes.", "java -jar target/my-app.jar"],
+      ["maven", "Maven", "Works, but Maven's own JVM may show up in the list as well. For a clean list build the jar and use the jar option.", "mvn spring-boot:run"],
+      ["gradle", "Gradle", "Works, but Gradle's own JVM may show up as well. For a clean list build the jar and use the jar option.", "./gradlew bootRun"],
+      ["tomcat", "Tomcat", "Start Tomcat in the foreground through lupa run. Every web application inside it is covered.", "./bin/catalina.sh run"],
+      ["starter", "Spring Boot starter, in the build", "If you would rather have it in the project: add the starter and two lines to application.properties. No start command changes, and it does not matter where the program runs.", null],
+    ]],
+    ["Python", [
+      ["script", "Script", py + "Put lupa run in front of the command you already use.", "python app.py"],
+      ["django", "Django", py + "The development server. In production use the gunicorn option.", "python manage.py runserver"],
+      ["flask", "Flask", py + "The development server. In production use the gunicorn option.", "flask run"],
+      ["fastapi", "FastAPI, Starlette, any ASGI server", py, "uvicorn main:app --workers 4"],
+      ["gunicorn", "gunicorn: Django, Flask in production", py, "gunicorn app:app --workers 4"],
+      ["celery", "Celery", py + "Start each worker through lupa run.", "celery -A tasks worker"],
+    ]],
+    ["Something else", [
+      ["other", "Any command or script", "Whatever starts your program, even a shell script that starts several. Lupa joins every Java and Python program it starts.", "./start.sh"],
+      ["env", "Settings in variables", "Set these once, for example in a service file, and the command gets shorter.", null],
+    ]],
+  ];
+  const places = [["machine", "This machine or a server"], ["docker", "Docker (Dockerfile)"], ["compose", "Docker Compose"], ["k8s", "Kubernetes"]];
+  const flat = ways.flatMap(([, items]) => items);
+  const current = flat.find((w) => w[0] === way) || flat[0];
+  const group = ways.find(([, items]) => items.includes(current)) || ways[0];
+  const fixed = current[0] === "starter" || current[0] === "env";
+  const tail = current[3];
+  const asList = (text) => text.replace("target/my-app.jar", "/app/my-app.jar").split(" ").join("\", \"");
+  const there = "Inside a container this machine is not 127.0.0.1: use the server's address as the container sees it. ";
+  let note = current[2], text;
+  if (current[0] === "starter") {
+    text = "<dependency>\n  <groupId>dev.lupa</groupId>\n  <artifactId>lupa-spring-boot-starter</artifactId>\n  <version>0.18.0</version>\n</dependency>\n\nlupa.server=" + address + "\nlupa.key=" + key;
+  } else if (current[0] === "env") {
+    text = "LUPA_SERVER=" + address + "\nLUPA_APP=my-app\nLUPA_AGENT_KEY=" + key + "\n\n./lupa-agent/lupa run -- java -jar my-app.jar";
+  } else if (place === "docker") {
+    note += " Copy the lupa-agent folder into the image and start the program through it. " + there;
+    text = "COPY lupa-agent /lupa\nENV LUPA_SERVER=" + address + " LUPA_APP=my-app LUPA_AGENT_KEY=" + key + "\nENTRYPOINT [\"/lupa/lupa\", \"run\", \"--\", \"" + asList(tail) + "\"]";
+  } else if (place === "compose") {
+    note += " Mount the folder instead of changing the image. " + there;
+    text = "services:\n  my-app:\n    volumes:\n      - ./lupa-agent:/lupa:ro\n    environment:\n      LUPA_SERVER: " + address + "\n      LUPA_APP: my-app\n      LUPA_AGENT_KEY: " + key + "\n    command: [\"/lupa/lupa\", \"run\", \"--\", \"" + asList(tail) + "\"]";
+  } else if (place === "k8s") {
+    note += " Put the lupa-agent folder in the image as for Docker, then set these on the container. Use the server's service address, not 127.0.0.1.";
+    text = "env:\n  - { name: LUPA_SERVER, value: \"" + address + "\" }\n  - { name: LUPA_APP, value: my-app }\n  - { name: LUPA_AGENT_KEY, value: \"" + key + "\" }\ncommand: [\"/lupa/lupa\", \"run\", \"--\", \"" + asList(tail) + "\"]";
+  } else {
+    note += " Unpack lupa-agent.zip next to the program.";
+    text = "./lupa-agent/lupa run --server " + address + " --app my-app --key " + key + " -- " + tail;
+  }
   const other = el("section", "panelbox");
   other.appendChild(ptitle("Or start a program connected"));
-  const tabs = el("div", "ways");
-  for (const [id, [label]] of Object.entries(ways)) { tabs.appendChild(button("way" + (way === id ? " on" : ""), label, () => { way = id; paint(true); })); }
-  other.append(tabs, el("p", "fine", ways[way][1]), copyBox(ways[way][2]));
+  const pick = (options, value, change) => {
+    const select = el("select", "waypick");
+    for (const [id, label] of options) { const o = el("option", null, label); o.value = id; if (id === value) { o.selected = true; } select.appendChild(o); }
+    select.addEventListener("change", () => change(select.value));
+    return select;
+  };
+  const field = (label, select) => { const f = el("label", "waygroup", label); f.appendChild(select); return f; };
+  const row = el("div", "wayrow");
+  row.appendChild(field("Language", pick(ways.map(([name], i) => [String(i), name]), String(ways.indexOf(group)), (i) => { way = ways[Number(i)][1][0][0]; paint(true); })));
+  row.appendChild(field("Framework or tool", pick(group[1].map(([id, label]) => [id, label]), current[0], (id) => { way = id; paint(true); })));
+  if (!fixed) { row.appendChild(field("Where it runs", pick(places, place, (id) => { place = id; paint(true); }))); }
+  other.appendChild(row);
+  other.append(el("p", "fine", note), copyBox(text));
   page.appendChild(other);
   if (apps.length > 0) { page.appendChild(button("small", "Back", () => go({ name: "home" }))); }
   return page;
@@ -636,6 +692,7 @@ function homeLists() {
   const more = button("more", "All watches in " + (currentApp() || "this application") + ": " + plural(total.length, "watch").replace("watchs", "watches") + " from " + plural(people, "person").replace("persons", "people") + ", " + capturing + " capturing now",
     () => go({ name: "all" }));
   watches.appendChild(more);
+  watches.appendChild(button("more", "Requests this application has served in the last days", () => go({ name: "requests" })));
   cols.append(classes, watches);
   return cols;
 }
@@ -1178,6 +1235,145 @@ function allList() {
   return box;
 }
 
+// ---- requests ----
+
+async function loadRequests() {
+  const app = currentApp();
+  if (!app) { return; }
+  if (reqs.app !== app) { Object.assign(reqs, { app: app, list: [], info: null, open: null, loaded: false, failure: "" }); }
+  const query = "app=" + encodeURIComponent(app) + "&limit=200" + (reqs.status ? "&status=" + reqs.status : "") + (reqs.method ? "&method=" + reqs.method : "") + (reqs.q ? "&q=" + encodeURIComponent(reqs.q) : "");
+  try {
+    reqs.info = await api("/requests/settings?app=" + encodeURIComponent(app));
+    reqs.list = await api("/requests?" + query);
+    reqs.failure = "";
+  } catch (failure) {
+    reqs.failure = failure.status === 403 ? "You are not allowed to see this application's requests." : failure.status === 404 ? "This server does not keep requests." : "Could not load the requests: " + failure.message;
+  }
+  reqs.loaded = true;
+}
+
+async function openRequest(summary) {
+  try { reqs.open = await api("/requests/" + encodeURIComponent(summary.id)); } catch (failure) { reqs.open = null; reqs.failure = "Could not open the request: " + failure.message; }
+  paint(true);
+}
+
+function statusClass(request) { return request.error || request.status >= 500 ? "err" : request.status >= 400 ? "mth" : "off"; }
+
+function requestsView() {
+  if (reqs.open) { return requestDetail(reqs.open); }
+  const page = el("div", "all");
+  const filters = el("aside", "panel filters");
+  const choose = (field, value, label) => {
+    const row = button("frow", null, () => { reqs[field] = reqs[field] === value ? "" : value; loadRequests().then(() => paint(true)); });
+    row.setAttribute("aria-pressed", String(reqs[field] === value));
+    row.appendChild(el("span", "grow", label));
+    return row;
+  };
+  filters.append(el("h4", null, "Result"), choose("status", "error", "Ended in an exception"), choose("status", "5xx", "Server error, 500 and up"), choose("status", "4xx", "Client error, 400 to 499"), choose("status", "ok", "Worked"),
+    el("h4", null, "Method"), choose("method", "GET", "GET"), choose("method", "POST", "POST"), choose("method", "PUT", "PUT"), choose("method", "DELETE", "DELETE"));
+  const list = el("section", "panel list");
+  const head = el("div", "head");
+  const info = reqs.info;
+  head.append(el("h1", null, "Requests in " + currentApp()),
+    el("span", null, info ? plural(info.count, "request") + ", " + info.failed.toLocaleString() + " failed, kept " + info.days + " days" : ""));
+  list.appendChild(head);
+  if (info) {
+    const banner = el("div", "linectl");
+    banner.appendChild(el("span", null, info.capturing
+      ? "Requests are stored for this application. Passwords, tokens, cookies and keys are never kept. Request bodies are not stored."
+      : "Storing is stopped for this application. What was stored stays until it is " + info.days + " days old."));
+    const toggle = button("small", info.capturing ? "Stop storing" : "Start storing", async () => {
+      toggle.disabled = true;
+      try { reqs.info = await send("/requests/settings", "POST", { app: currentApp(), capture: !info.capturing }); } catch (failure) { reqs.failure = failure.message; }
+      paint(true);
+    });
+    toggle.disabled = !me.write;
+    banner.appendChild(toggle);
+    if (me.allApplications && me.write) {
+      const days = el("input");
+      days.type = "number"; days.min = "1"; days.max = "14"; days.value = String(info.days); days.style.width = "64px";
+      days.setAttribute("aria-label", "Days to keep requests");
+      const save = button("small", "Save", async () => {
+        save.disabled = true;
+        try { await send("/requests/settings", "POST", { days: Number(days.value) }); reqs.failure = ""; } catch (failure) { reqs.failure = failure.message; }
+        await loadRequests(); paint(true);
+      });
+      banner.append(el("span", null, "Keep for (days, all applications):"), days, save);
+    }
+    list.appendChild(banner);
+  }
+  const tools = el("div", "tools");
+  const search = el("input");
+  search.type = "search"; search.placeholder = "Search the address, for example /orders"; search.value = reqs.q;
+  search.setAttribute("aria-label", "Search requests");
+  let waiting = null;
+  search.addEventListener("input", () => { clearTimeout(waiting); waiting = setTimeout(() => { reqs.q = search.value.trim(); loadRequests().then(() => fill()); }, 300); });
+  tools.appendChild(search);
+  list.append(tools, requestList());
+  page.append(filters, list);
+  return page;
+}
+
+function requestList() {
+  const box = el("div", "stack");
+  box.id = "req-list";
+  if (reqs.failure) { box.appendChild(el("div", "empty bad", reqs.failure)); return box; }
+  if (reqs.list.length === 0) {
+    box.appendChild(el("div", "empty", !reqs.loaded ? "Loading…" : reqs.status || reqs.method || reqs.q ? "No request matches. Clear a filter on the left, or search for something else."
+      : reqs.info && !reqs.info.capturing ? "Storing is stopped, and nothing was stored." : "Waiting for the first request. Use the application and it appears here by itself."));
+    return box;
+  }
+  const header = el("div", "arow head rrow");
+  header.append(el("span", null, "Time"), el("span", null, "Request"), el("span", null, "Status"), el("span", null, "Took"));
+  box.appendChild(header);
+  for (const request of reqs.list) {
+    const row = el("div", "arow rrow");
+    row.tabIndex = 0;
+    const open = () => openRequest(request);
+    row.addEventListener("click", open);
+    row.addEventListener("keydown", (event) => { if (event.key === "Enter") { open(); } });
+    const what = el("span", "t");
+    what.append(el("b", null, request.method + " "), request.path + (request.query ? "?" + request.query : ""));
+    if (request.error) { what.appendChild(el("small", "bad", shortClass(request.error) + ": " + (request.errorMessage || ""))); }
+    const status = el("span", "st");
+    status.append(el("i", "dot " + statusClass(request)), String(request.status || "-"));
+    row.append(el("span", "mono muted", clock(request.time)), what, status, el("span", "mono muted", request.ms.toLocaleString() + " ms"));
+    box.appendChild(row);
+  }
+  if (reqs.list.length >= 200) { box.appendChild(el("div", "empty", "Showing the newest 200. Filter or search to narrow it down.")); }
+  return box;
+}
+
+function requestDetail(request) {
+  const page = el("div", "all");
+  const panel = el("section", "panel list");
+  const head = el("div", "head");
+  head.append(button("small", "Back to requests", () => { reqs.open = null; paint(true); }), el("h1", null, request.method + " " + request.path));
+  panel.appendChild(head);
+  const facts = el("div", "stack");
+  const fact = (label, value) => { const row = el("div", "dline c-fact"); row.append(el("span", "muted", label), el("span", "mono", value)); facts.appendChild(row); };
+  fact("Result", request.status + (request.error ? ", ended in " + request.error : ""));
+  fact("Time", new Date(request.time).toLocaleString() + ", took " + request.ms.toLocaleString() + " ms");
+  fact("Query", request.query || "none");
+  fact("Instance", request.host + ", application " + request.app);
+  fact("Request id", request.id);
+  panel.appendChild(facts);
+  if (request.error) {
+    panel.appendChild(ptitle("What went wrong"));
+    panel.appendChild(el("div", "vals err msg", request.errorMessage || request.error));
+    const stack = el("pre", "stackbox");
+    stack.textContent = request.stack || "";
+    panel.appendChild(stack);
+  }
+  panel.appendChild(ptitle("Request headers", "Passwords, tokens, cookies and keys are left out"));
+  const headers = el("div", "stack");
+  for (const [name, value] of Object.entries(request.headers || {})) { const row = el("div", "dline c-fact"); row.append(el("span", "mono muted", name), el("span", "mono", value)); headers.appendChild(row); }
+  if (Object.keys(request.headers || {}).length === 0) { headers.appendChild(el("div", "empty", "No headers were kept.")); }
+  panel.appendChild(headers);
+  page.appendChild(panel);
+  return page;
+}
+
 // ---- the drawer: instances, history, people ----
 
 function dline(columns, cells, head) {
@@ -1311,6 +1507,7 @@ document.addEventListener("keydown", (event) => {
 document.addEventListener("click", (event) => { if (document.contains(event.target) && !event.target.closest(".finder")) { for (const node of document.querySelectorAll(".palette")) { node.classList.add("hidden"); } } });
 $("health").addEventListener("click", () => openDrawer("instances"));
 $("connect-app").addEventListener("click", () => { found = null; go({ name: "connect" }); });
+$("open-requests").addEventListener("click", () => go({ name: "requests" }));
 $("open-settings").addEventListener("click", () => openDrawer());
 $("close-settings").addEventListener("click", closeDrawer);
 $("scrim").addEventListener("click", closeDrawer);
