@@ -84,6 +84,11 @@ public final class Discovery {
         }
     }
 
+    /** The agent jar, for an application that asks the server for it (the Spring Boot starter does). */
+    public Path agentJarFile() throws IOException {
+        return agentJar();
+    }
+
     /** The agent jar: the copy inside the server's own jar, written once to the data folder. */
     private Path agentJar() throws IOException {
         if (agentJar == null || !Files.isRegularFile(agentJar)) {

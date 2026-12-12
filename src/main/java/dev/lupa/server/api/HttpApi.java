@@ -98,6 +98,7 @@ public final class HttpApi {
         server.createContext("/agent/sync", exchange -> guarded(exchange, () -> sync(exchange)));
         server.createContext("/apps", exchange -> guarded(exchange, () -> apps(exchange)));
         server.createContext("/discover", exchange -> guarded(exchange, () -> discover(exchange)));
+        server.createContext("/agent/lupa-agent.jar", exchange -> guarded(exchange, () -> agentJar(exchange)));
         server.createContext("/agent/host", exchange -> guarded(exchange, () -> host(exchange)));
         server.createContext("/probes", exchange -> guarded(exchange, () -> probes(exchange)));
         server.createContext("/events", exchange -> guarded(exchange, () -> events(exchange)));
@@ -134,6 +135,34 @@ public final class HttpApi {
     }
 
     // ---- agents
+
+    /** The agent, as the one copy this server carries: an application that has the starter fetches it here, so it always matches the server. */
+    private void agentJar(HttpExchange exchange) throws IOException {
+        if (!"GET".equals(exchange.getRequestMethod())) {
+            respond(exchange, 405, error("use GET"));
+            return;
+        }
+        String key = exchange.getRequestHeaders().getFirst("X-Lupa-Agent-Key");
+        if (key == null || !same(key, agentKey)) {
+            respond(exchange, 401, error("wrong or missing agent key"));
+            return;
+        }
+        byte[] jar;
+        try {
+            jar = discovery == null ? null : java.nio.file.Files.readAllBytes(discovery.agentJarFile());
+        } catch (IOException missing) {
+            jar = null;
+        }
+        if (jar == null) {
+            respond(exchange, 404, error("this server does not carry the agent"));
+            return;
+        }
+        exchange.getResponseHeaders().set("Content-Type", "application/java-archive");
+        exchange.sendResponseHeaders(200, jar.length);
+        try (java.io.OutputStream out = exchange.getResponseBody()) {
+            out.write(jar);
+        }
+    }
 
     @SuppressWarnings("unchecked")
     private void sync(HttpExchange exchange) throws IOException {
