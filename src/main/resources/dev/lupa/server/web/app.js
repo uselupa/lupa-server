@@ -603,7 +603,7 @@ function connectView() {
   const there = "Inside a container this machine is not 127.0.0.1: use the server's address as the container sees it. ";
   let note = current[2], text;
   if (current[0] === "starter") {
-    text = "<dependency>\n  <groupId>dev.lupa</groupId>\n  <artifactId>lupa-spring-boot-starter</artifactId>\n  <version>0.18.0</version>\n</dependency>\n\nlupa.server=" + address + "\nlupa.key=" + key;
+    text = "<dependency>\n  <groupId>io.github.uselupa</groupId>\n  <artifactId>lupa-spring-boot-starter</artifactId>\n  <version>0.39.2</version>\n</dependency>\n\nlupa.server=" + address + "\nlupa.key=" + key;
   } else if (current[0] === "env") {
     text = "LUPA_SERVER=" + address + "\nLUPA_APP=my-app\nLUPA_AGENT_KEY=" + key + "\n\n./lupa-agent/lupa run -- java -jar my-app.jar";
   } else if (place === "docker") {
