@@ -42,7 +42,7 @@
         <!-- the Python part of the agent as one file, handed to Python programs that are already running -->
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-antrun-plugin</artifactId>
-        <version>3.1.0</version>
+        <version>3.2.0</version>
         <executions>
           <execution>
             <id>python-part</id>
