@@ -75,7 +75,7 @@ public final class RequestLog {
         cleaner.scheduleWithFixedDelay(this::purge, 10, 10, TimeUnit.MINUTES);
     }
 
-    public static final int DEFAULT_PER_MINUTE = 60;
+    public static final int DEFAULT_PER_MINUTE = 1200;
     private final Map<String, Integer> perMinute = new java.util.HashMap<>();
 
     /** How many requests a minute an application's agent may send; the agent drops the rest. */

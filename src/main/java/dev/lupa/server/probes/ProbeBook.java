@@ -106,8 +106,8 @@ public final class ProbeBook {
             throw new IllegalArgumentException("'endLine' must be after 'line' and at most 60 lines away");
         }
         boolean block = endLine > line;
-        long rate = clamp(Json.number(request, "rate", block ? 100 : 10), 1, 100);
-        long maxHits = clamp(Json.number(request, "maxHits", "exception".equals(kind) ? 20 : block ? 300 : 50), 1, 1000);
+        long rate = clamp(Json.number(request, "rate", 100), 1, 100);
+        long maxHits = clamp(Json.number(request, "maxHits", "exception".equals(kind) ? 200 : 1000), 1, 1000);
         long ttl = clamp(Json.number(request, "ttl", 600), 1, 3600);
         // Optional: only these agents. Empty means every instance of the application.
         List<Object> instances = new ArrayList<>();

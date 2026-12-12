@@ -56,7 +56,7 @@ import dev.lupa.server.requests.RequestLog;
  */
 public final class HttpApi {
 
-    private static final int MAX_BODY = 1_000_000;
+    private static final int MAX_BODY = 4_000_000;
     private static final int MAX_EVENTS_PER_SYNC = 500;
     private static final int MAX_REQUESTS_PER_SYNC = 500;
 
@@ -66,6 +66,7 @@ public final class HttpApi {
     private final AgentDirectory agents;
     private final Users users;
     private final Accounts accounts;
+    private volatile dev.lupa.server.settings.MaskingSettings masking;
     private final Map<String, Map<String, Object>> outlines = new java.util.concurrent.ConcurrentHashMap<>(); // app|class -> outline
     private final Map<String, java.util.Set<String>> wantedOutlines = new java.util.concurrent.ConcurrentHashMap<>(); // app -> classes
     private final Map<String, java.util.TreeSet<String>> classesByApp = new java.util.concurrent.ConcurrentHashMap<>();
@@ -109,6 +110,7 @@ public final class HttpApi {
         server.createContext("/source", exchange -> guarded(exchange, () -> source(exchange)));
         server.createContext("/session", exchange -> guarded(exchange, () -> session(exchange)));
         server.createContext("/people", exchange -> guarded(exchange, () -> people(exchange)));
+        server.createContext("/settings/masking", exchange -> guarded(exchange, () -> maskingSettings(exchange)));
         server.createContext("/", exchange -> guarded(exchange, () -> page(exchange)));
         server.setExecutor(Executors.newFixedThreadPool(8));
         server.start();
@@ -216,7 +218,9 @@ public final class HttpApi {
                     "rate", probe.getOrDefault("rate", 10L), "maxHits", probe.get("maxHits"), "ttl", remaining));
         }
         java.util.Set<String> describe = wantedOutlines.remove(app);
-        respond(exchange, 200, Json.write(Json.object("probes", wanted, "capture", capture, "perMinute", requestLog == null ? 1200 : requestLog.perMinute(app),
+        // The hiding rules travel to an agent whenever its copy is not the current one.
+        Object rules = masking != null && Json.number(request, "masking", 0) != masking.version() ? masking.get() : "";
+        respond(exchange, 200, Json.write(Json.object("probes", wanted, "masking", rules, "capture", capture, "perMinute", requestLog == null ? 1200 : requestLog.perMinute(app),
                 "slowMs", requestLog == null ? 800 : requestLog.slowMs(app),
                 "trace", requestLog == null || requestLog.traceFor(app) == null ? "" : requestLog.traceFor(app),
                 "describe", describe == null ? new ArrayList<>() : new ArrayList<>(describe))));
@@ -247,6 +251,10 @@ public final class HttpApi {
     }
 
     private volatile dev.lupa.server.requests.Replay replay;
+
+    public void masking(dev.lupa.server.settings.MaskingSettings configured) {
+        this.masking = configured;
+    }
 
     /** Sends stored requests again to listed test environments. Without it, replay is off. */
     public void replay(dev.lupa.server.requests.Replay configured) {
@@ -339,6 +347,37 @@ public final class HttpApi {
     }
 
     /** People with a name and password. Only someone who sees every application and may change things manages them. */
+    /** What the agents hide. Anyone signed in can read it; only someone who sees and changes every application can change it. */
+    private void maskingSettings(HttpExchange exchange) throws IOException {
+        User user = user(exchange);
+        if (user == null) {
+            return;
+        }
+        dev.lupa.server.settings.MaskingSettings rules = masking;
+        if (rules == null) {
+            respond(exchange, 404, error("hiding rules are not available"));
+            return;
+        }
+        String method = exchange.getRequestMethod();
+        if ("GET".equals(method)) {
+            Map<String, Object> answer = rules.get();
+            answer.put("defaults", rules.defaultRules());
+            respond(exchange, 200, Json.write(answer));
+        } else if ("POST".equals(method)) {
+            if (!user.seesEverything() || !user.write) {
+                respond(exchange, 403, error("only people who can see and change every application set what is hidden"));
+                return;
+            }
+            Map<String, Object> request = Json.parseObject(body(exchange));
+            Map<String, Object> saved = rules.update(request);
+            audit.record(user.name, "masking.update", "names=" + Json.list(saved, "names").size() + " bodyNames=" + Json.list(saved, "bodyNames").size()
+                    + " showOnly=" + Json.list(saved, "showOnly").size() + " shapes=" + saved.get("shapes"));
+            respond(exchange, 200, Json.write(saved));
+        } else {
+            respond(exchange, 405, error("unsupported request"));
+        }
+    }
+
     private void people(HttpExchange exchange) throws IOException {
         User user = user(exchange);
         if (user == null) {

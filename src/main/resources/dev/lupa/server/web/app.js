@@ -8,7 +8,7 @@ let apps = [], probes = [];
 let view = { name: "home" };          // home | class | all | requests
 let cls = null;                        // the open class: { name, source, outline }
 let sel = null;                        // selected lines: { from, to }
-let runs = [], runsFor = null, runId = null, runMode = "path";
+let runs = [], runsFor = null, runId = null, runMode = "path", scrolledFor = null;
 let whose = "mine", drawerTab = "instances", searchTimer = null, dragging = false, painted = "";
 const reqs = { app: "", status: "", method: "", q: "", within: "", page: 0, tab: "", frame: 0, list: [], info: null, open: null, loaded: false, failure: "" };
 const all = { whose: "everyone", state: "", cls: "", by: "", search: "", shown: 40, picked: new Set() };
@@ -183,7 +183,7 @@ const watchOpen = () => (view.name === "class" && view.watchId ? probes.find((pr
 
 function go(next) {
   view = next;
-  const hash = next.name === "class" ? "#/class/" + encodeURIComponent(next.className) + (next.watchId ? "/" + encodeURIComponent(next.watchId) : "") : next.name === "all" ? "#/all" : next.name === "requests" ? "#/requests" : next.name === "connect" ? "#/connect" : "#/";
+  const hash = next.name === "class" ? "#/class/" + encodeURIComponent(next.className) + (next.watchId ? "/" + encodeURIComponent(next.watchId) : "") : next.name === "all" ? "#/all" : next.name === "requests" ? "#/requests" : next.name === "connect" ? "#/connect" : next.name === "settings" ? "#/settings" : "#/";
   if (location.hash !== hash) { history.pushState(null, "", hash); }
   mount();
 }
@@ -194,6 +194,7 @@ function fromHash() {
   if (parts[0] === "all") { return { name: "all" }; }
   if (parts[0] === "requests") { return { name: "requests" }; }
   if (parts[0] === "connect") { return { name: "connect" }; }
+  if (parts[0] === "settings") { return { name: "settings" }; }
   return { name: "home" };
 }
 
@@ -214,7 +215,7 @@ function recent() {
 
 async function mount() {
   painted = "";
-  $("top-finder").classList.toggle("hidden", view.name === "home");
+  $("top-finder").classList.toggle("hidden", view.name === "home" || view.name === "settings");
   $("palette").classList.add("hidden");
   if (view.name === "class") {
     sel = null;
@@ -307,12 +308,22 @@ function paint(force) {
   const typing = !force && document.activeElement && /^(INPUT|SELECT)$/.test(document.activeElement.tagName) && $("view").contains(document.activeElement);
   if (typing && connecting()) { return; }
   if (typing && view.name === "requests") { fill(); return; }
+  if (typing && view.name === "settings") { return; }
   if (typing && view.name !== "class") { fill(); return; }
   if (typing) { return; }
   const box = $("view");
   const top = window.scrollY;
-  box.replaceChildren(connecting() ? connectView() : view.name === "class" ? classView() : view.name === "all" ? allView() : view.name === "requests" ? requestsView() : homeView());
+  // The three columns of the code page scroll on their own: keep each one where it was.
+  const inner = new Map([".rail", ".mid", ".runs", ".codebox"].map((name) => [name, (box.querySelector(name === ".codebox" ? ".cls .codebox" : ".cls " + name) || {}).scrollTop || 0]));
+  box.replaceChildren(connecting() ? connectView() : view.name === "class" ? classView() : view.name === "all" ? allView() : view.name === "requests" ? requestsView() : view.name === "settings" ? settingsView() : homeView());
   window.scrollTo(0, top);
+  for (const [name, offset] of inner) { const column = box.querySelector(".cls " + name); if (column && offset) { column.scrollTop = offset; } }
+  // A capture on a long file: bring the line it came from into view, once per capture.
+  if (view.name === "class") {
+    const ran = box.querySelector(".crow.ran");
+    const mark = view.watchId + "|" + runId + "|" + Boolean(cls && cls.source && cls.source.found);
+    if (ran && scrolledFor !== mark) { scrolledFor = mark; ran.scrollIntoView({ block: "center" }); }
+  }
 }
 
 // Home and All watches keep their search field while typing; only their lists are drawn again.
@@ -706,17 +717,42 @@ function ptitle(text, right) {
 
 // ---- class view ----
 
+// The two side panels can be folded away so the code has the room. The choice is remembered in this browser.
+const fold = { rail: remembered("lupa.fold.rail", true), runs: remembered("lupa.fold.runs", false) };
+function remembered(key, fallback) { try { const stored = localStorage.getItem(key); return stored === null ? fallback : stored === "1"; } catch (ignored) { return fallback; } }
+function folded(which, value) { fold[which] = value; try { localStorage.setItem("lupa.fold." + which, value ? "1" : "0"); } catch (ignored) { /* kept for this visit only */ } paint(true); }
+
+function slim(which, label, count) {
+  const side = el("aside", "panel slim " + which);
+  const open = button("slimbtn", null, () => folded(which, false));
+  open.title = label;
+  open.setAttribute("aria-label", "Show " + label.toLowerCase());
+  open.append(el("span", "slimarrow", which === "rail" ? "\u00bb" : "\u00ab"), el("span", "slimtext", label));
+  if (count) { open.appendChild(el("b", "slimcount", count)); }
+  side.appendChild(open);
+  return side;
+}
+
+function foldButton(which, label) {
+  const hide = button("small foldbtn", which === "rail" ? "\u00ab" : "\u00bb", () => folded(which, true));
+  hide.title = "Hide " + label.toLowerCase();
+  hide.setAttribute("aria-label", "Hide " + label.toLowerCase());
+  return hide;
+}
+
 function classView() {
   const page = el("div", "cls");
-  page.append(classRail(), classMid());
+  page.append(fold.rail ? slim("rail", "Classes and watches", "") : classRail(), classMid());
   const probe = watchOpen();
-  if (probe) { page.appendChild(runsPanel(probe)); }
+  if (probe) { page.appendChild(fold.runs ? slim("runs", "Captures", String(runs.length)) : runsPanel(probe)); }
   return page;
 }
 
 function classRail() {
   const rail = el("aside", "panel rail");
-  rail.appendChild(ptitle("Recent classes"));
+  const railTitle = ptitle("Recent classes");
+  railTitle.appendChild(foldButton("rail", "Classes and watches"));
+  rail.appendChild(railTitle);
   const list = el("div", "stack");
   for (const name of recent()) {
     const on = appProbes().filter((probe) => probe["class"] === name);
@@ -836,7 +872,7 @@ function classMid() {
     const changed = el("span"); const sample = el("span", "chip"); sample.append(el("i", null, "name = "), "value"); changed.append(sample, "set on that line");
     legend.append(ran, changed, el("span", null, plural(run.path.length, "line") + " ran in this run."));
   } else {
-    legend.appendChild(el("span", null, "To watch something: click a line, or drag over several lines to take a block. A button to start the watch appears under your selection."));
+    legend.appendChild(el("span", null, "Click a line to watch it, or drag over several lines for a block."));
   }
   mid.appendChild(legend);
   return mid;
@@ -858,7 +894,7 @@ function stepper(probe, run) {
     onPath.disabled = !same;
     bar.appendChild(onPath);
   }
-  bar.appendChild(el("span", "meta", clock(run.time) + "  " + run.host + (run.kind === "err" ? "  " + run.what : "  " + entry(run))));
+  bar.appendChild(el("span", "meta", clock(run.time) + "  " + run.host + (run.kind === "err" ? "  " + run.what : "")));
   return bar;
 }
 
@@ -904,10 +940,239 @@ function codeLines() {
   return [...wanted.values()].sort((x, y) => x.n - y.n);
 }
 
+// "Type{a=1, b=\"x\", c=Other{d=2}}" -> { type, fields: [[name, value]], more } so an object reads as a list, not as one long line.
+function splitTop(text) {
+  const parts = [];
+  let depth = 0, quote = false, start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) { if (c === "\\") { i++; } else if (c === '"') { quote = false; } continue; }
+    if (c === '"') { quote = true; }
+    else if (c === "{" || c === "[" || c === "(") { depth++; }
+    else if (c === "}" || c === "]" || c === ")") { depth--; }
+    else if (c === "," && depth === 0 && text[i + 1] === " ") { parts.push(text.slice(start, i)); start = i + 2; }
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+
+function asObject(value) {
+  // The closing brace may be missing: a long value is cut after a fixed length and ends in "...".
+  const match = /^([\w$.]+)\{([\s\S]*?)\}?$/.exec(String(value).trim());
+  if (!match) { return null; }
+  const fields = [];
+  let more = false;
+  const parts = splitTop(match[2]);
+  if (!/\}$/.test(String(value).trim())) { parts.pop(); more = true; }   // the last piece was cut in the middle
+  for (const part of parts) {
+    if (/^(\.\.\.|…)/.test(part.trim())) { more = String(part.trim()).replace(/^(\.\.\.|…)\s*/, "") || true; continue; }
+    const cut = part.indexOf("=");
+    if (cut > 0 && /^[\w$.]+$/.test(part.slice(0, cut))) { fields.push([part.slice(0, cut), part.slice(cut + 1)]); }
+    else { return null; }
+  }
+  return fields.length ? { type: match[1], fields: fields, more: more } : null;
+}
+
+function valueNode(value, depth) {
+  const text = String(value);
+  const object = depth < 3 ? asObject(text) : null;
+  if (!object) { return el("span", "vv" + (text === "***" ? " masked" : text === "null" ? " nul" : ""), text); }
+  const box = el("div", "vobj");
+  box.appendChild(el("span", "vtype", object.type));
+  const grid = el("div", "vgrid");
+  for (const [name, inner] of object.fields) { grid.append(el("span", "vk", name), valueNode(inner, depth + 1)); }
+  if (object.more) { grid.append(el("span", "vk", "…"), el("span", "vv nul", typeof object.more === "string" ? object.more.replace(/^\+/, "") + " not shown" : "more fields not shown")); }
+  box.appendChild(grid);
+  return box;
+}
+
+// Captured variables, one per row: the name on the left, the value on the right.
+function varTable(vals, tone) {
+  const grid = el("div", "vgrid top" + (tone ? " " + tone : ""));
+  for (const [name, value] of vals) { if (name !== "this") { grid.append(el("span", "vk", name), valueNode(value, 0)); } }
+  return grid;
+}
+
+// A list, set, map or array as the agent writes it: "ArrayList(size=3)[a, b]", "HashMap(size=2){k=v}", "int[4]{1, 2}".
+function asContainer(value) {
+  const text = String(value).trim();
+  let match = /^([\w$.]+)\(size=(\d+)\)([\[{])([\s\S]*)$/.exec(text);
+  let type, size, map, body;
+  if (match) { type = match[1]; size = Number(match[2]); map = match[3] === "{"; body = match[4]; }
+  else {
+    match = /^([\w$.]+)\[(\d+)\]\{([\s\S]*)$/.exec(text);
+    if (!match) { return null; }
+    type = match[1] + "[]"; size = Number(match[2]); map = false; body = match[3];
+  }
+  const closed = body.endsWith(map ? "}" : "]") || (!/\(size=/.test(text) && body.endsWith("}"));
+  if (closed) { body = body.slice(0, -1); }
+  const items = [];
+  let more = closed ? false : true;
+  const parts = splitTop(body);
+  if (!closed) { parts.pop(); }
+  for (const part of parts) {
+    if (/^(\.\.\.|…)/.test(part.trim())) { more = part.trim().replace(/^(\.\.\.|…)\s*/, "") || true; continue; }
+    if (map) {
+      const cut = part.indexOf("=");
+      items.push(cut > 0 ? [part.slice(0, cut), part.slice(cut + 1)] : [String(items.length), part]);
+    } else { items.push(["[" + items.length + "]", part]); }
+  }
+  return { type: type, size: size, map: map, items: items, more: more };
+}
+
+const opened = new Set();   // tree nodes the person opened; kept across redraws
+const seenKeys = new Set();
+function shortType(type) { return String(type).split(".").pop(); }
+
+// One variable, or one field of an object, as a row; objects and collections open into their parts.
+// Adds a variable's name to the list of hidden names; new captures show it as ***.
+function hideButton(name) {
+  if (!adminHere() || name === "this" || /^\d+$/.test(name)) { return null; }
+  const hide = button("thide", "Hide", async () => {
+    if (!window.confirm("Hide every variable or field called \"" + name + "\" for all applications? Its values show as *** in new captures. Earlier captures keep what they held. You can take the name off again in Settings.")) { return; }
+    try {
+      const rules = await api("/settings/masking");
+      const names = Array.from(new Set(rules.names.concat(name)));
+      const body = Array.from(new Set(rules.bodyNames.concat(name)));
+      await send("/settings/masking", "POST", { names: names, bodyNames: body, showOnly: rules.showOnly, shapes: rules.shapes });
+      prefs.rules = null; prefs.draft = null;
+      $("status").textContent = "\"" + name + "\" is hidden from now on.";
+    } catch (failure) { $("status").textContent = failure.message; }
+  });
+  hide.title = "Hide this name from now on";
+  hide.setAttribute("aria-label", "Hide " + name);
+  return hide;
+}
+
+function treeNode(path, name, value, depth) {
+  const text = String(value);
+  const object = asObject(text);
+  const box = object ? null : asContainer(text);
+  const kids = object ? object.fields : box ? box.items : null;
+  const hay = (name + " " + text).toLowerCase();
+  if (!kids) {
+    const row = el("div", "trow");
+    row.dataset.hay = hay;
+    row.append(el("span", "vk", name), el("span", "vv" + (text === "***" ? " masked" : text === "null" ? " nul" : ""), text));
+    const hide = text === "***" ? null : hideButton(name);
+    if (hide) { row.appendChild(hide); }
+    return row;
+  }
+  const node = el("div", "tn");
+  node.dataset.hay = hay;
+  const key = path;
+  const head = button("thead", null, () => {
+    if (opened.has(key)) { opened.delete(key); } else { opened.add(key); }
+    node.classList.toggle("open", opened.has(key));
+  });
+  const count = object ? kids.length + (object.more ? "+" : "") + " fields" : (box.map ? box.size + " entries" : box.size + " items");
+  head.append(el("span", "caret", "▸"), el("span", "vk", name), el("span", "ttype", shortType(object ? object.type : box.type)), el("small", "tcount", count));
+  const body = el("div", "tbody");
+  for (const [childName, childValue] of kids) { body.appendChild(treeNode(path + "/" + childName, childName, childValue, depth + 1)); }
+  const more = object ? object.more : box.more;
+  if (more) { body.appendChild(el("div", "tmore", typeof more === "string" ? more.replace(/^\+/, "") + " not shown" : "more not shown")); }
+  if (kids.length === 0 && !more) { body.appendChild(el("div", "tmore", "empty")); }
+  const hideNode = hideButton(name);
+  node.append(head, body);
+  if (hideNode) { hideNode.classList.add("onhead"); node.appendChild(hideNode); }
+  node.dataset.key = key;
+  // A variable seen for the first time opens by itself if it is small; after that the person decides.
+  if (!seenKeys.has(key)) { seenKeys.add(key); if (depth === 0 && kids.length <= 12) { opened.add(key); } }
+  node.classList.toggle("open", opened.has(key));
+  return node;
+}
+
+// Shows what matches the words typed and opens the way to it; no redraw, so typing is never interrupted.
+function filterTree(root, query) {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const visit = (node) => {
+    const children = [...node.children].filter((child) => child.classList.contains("tn") || child.classList.contains("trow") || child.classList.contains("tbody"));
+    let any = false;
+    for (const child of children) {
+      if (child.classList.contains("tbody")) { any = visit(child) || any; continue; }
+      let own = words.every((word) => (child.dataset.hay || "").includes(word));
+      if (child.classList.contains("tn")) { own = visit(child) || own; if (own && words.length) { child.classList.add("open"); } else if (!words.length) { child.classList.toggle("open", opened.has(child.dataset.key || "")); } }
+      child.hidden = words.length > 0 && !own;
+      any = any || own;
+    }
+    return any;
+  };
+  visit(root);
+}
+
+// The inspector: everything the selected capture holds, in a tree, beside the code.
+function inspector(probe) {
+  const panel = el("aside", "panel runs inspector");
+  const head = ptitle("Variables", runs.length.toLocaleString());
+  head.appendChild(foldButton("runs", "Variables"));
+  panel.appendChild(head);
+  if (runs.length === 0) { panel.appendChild(el("div", "empty", state(probe).text)); return panel; }
+  const current = currentRun();
+  // Newest first. One line whatever the count: step with the buttons, or pick a time from the list.
+  const newest = [...runs].reverse();
+  const at = Math.max(0, newest.indexOf(current));
+  const strip = el("div", "capstep");
+  const go = (to) => { const target = newest[to]; if (target) { runId = target.id; paint(); } };
+  const newer = button("small", "\u2190 Newer", () => go(at - 1)); newer.disabled = at <= 0;
+  const older = button("small", "Older \u2192", () => go(at + 1)); older.disabled = at >= newest.length - 1;
+  const pick = el("select", "tpick");
+  pick.setAttribute("aria-label", "Pick a capture");
+  newest.slice(0, 200).forEach((run, index) => {
+    const option = el("option", null, clock(run.time) + "  (" + (runs.length - index).toLocaleString() + ")");
+    option.value = run.id; option.selected = run === current;
+    pick.appendChild(option);
+  });
+  if (at >= 200) { const option = el("option", null, clock(current.time) + "  (" + (runs.length - at).toLocaleString() + ")"); option.value = current.id; option.selected = true; pick.appendChild(option); }
+  pick.addEventListener("change", () => { const chosen = newest[pick.selectedIndex]; if (chosen) { runId = chosen.id; paint(); } });
+  strip.append(newer, pick, older);
+  panel.appendChild(strip);
+  if (!current) { panel.appendChild(el("div", "empty", "Pick a capture.")); return panel; }
+  const tools = el("div", "ttools");
+  const search = el("input", "tsearch");
+  search.type = "search"; search.placeholder = "Find a variable or a value"; search.setAttribute("aria-label", "Find a variable or a value");
+  const holder = el("div", "tree");
+  search.addEventListener("input", () => filterTree(holder, search.value));
+  const every = (open) => { for (const node of holder.querySelectorAll(".tn")) { node.classList.toggle("open", open); } };
+  tools.append(search, button("small", "Open all", () => every(true)), button("small", "Close all", () => every(false)));
+  panel.appendChild(tools);
+  const vals = [...current.frames[0].vals];
+  const ordered = vals.filter(([name]) => name !== "this").concat(vals.filter(([name]) => name === "this"));
+  if (ordered.length === 0) { holder.appendChild(el("div", "empty", "No local variables here.")); }
+  for (const [name, value] of ordered) { holder.appendChild(treeNode(probe.id + "/" + name, name, value, 0)); }
+  panel.appendChild(holder);
+  return panel;
+}
+
+// An object on a code line is a short summary (type, first fields); the whole of it is in the Variables panel and in the tooltip.
+function compactValue(value) {
+  const text = String(value);
+  const object = asObject(text);
+  if (!object) { return text.length > 60 ? text.slice(0, 60) + "…" : text; }
+  const shown = object.fields.slice(0, 2).map(([key, inner]) => key + "=" + (String(inner).length > 20 ? String(inner).slice(0, 20) + "…" : inner));
+  const rest = object.fields.length - shown.length + (object.more ? 1 : 0);
+  return shortType(object.type) + " { " + shown.join(", ") + (rest > 0 ? ", +" + rest + " more" : "") + " }";
+}
+
+const openChips = new Set();   // object chips the person opened on the code lines
 function chipFor(name, value, extra) {
   const chip = el("span", "chip" + (extra ? " " + extra : ""));
-  chip.append(el("i", null, name + " = "), value);
+  chip.append(el("i", null, name + " = "), compactValue(value));
+  chip.title = name + " = " + value;
   return chip;
+}
+
+// A value is set where a statement ends, which can be several lines below where it starts: "User user = repo.find(..)" then
+// ".or(..)" then ".orElseThrow(..)". Show it on the first line, where the name is written.
+function statementStart(textOf, at, name) {
+  const ends = (line) => { const t = line.trim(); return t === "" || /[;{}]\s*(\/\/.*)?$/.test(t) || /^(\/\/|\/\*|\*|@)/.test(t); };
+  let start = at;
+  for (let step = 0; step < 12; step++) {
+    const above = textOf.get(start - 1);
+    if (above === undefined || ends(above)) { break; }
+    start--;
+  }
+  const written = new RegExp("(^|[^\\w$.])" + name.replace(/\$/g, "\\$") + "\\s*=[^=]");
+  return start < at && written.test(textOf.get(start) || "") ? start : at;
 }
 
 // While the mouse is down only the highlight moves: the lines are not drawn again and nothing is
@@ -930,6 +1195,17 @@ function codeBox(probe, run) {
   const simple = shortClass(cls.name).split("$")[0];
   const errFrames = run && run.kind === "err" ? run.frames.filter((frame) => frame.where.split(".")[0] === simple) : [];
   const pathFirst = run && run.kind === "blk" ? run.path[0] : 0, pathLast = run && run.kind === "blk" ? run.path[run.path.length - 1] : 0;
+  const moved = new Map();
+  const textOf = new Map(lines.map((line) => [line.n, line.text]));
+  if (run && run.kind === "blk") {
+    for (const [at, list] of run.changes) {
+      for (const change of list) {
+        const target = statementStart(textOf, at, change.name);
+        if (!moved.has(target)) { moved.set(target, []); }
+        moved.get(target).push(change);
+      }
+    }
+  }
   for (const line of lines) {
     const n = line.n;
     const row = el("div", "crow" + (line.skeleton ? " skel" : ""));
@@ -950,6 +1226,7 @@ function codeBox(probe, run) {
       if (dragging && sel) { const anchor = sel.anchor || sel.from; if (sel.from !== Math.min(anchor, n) || sel.to !== Math.max(anchor, n)) { sel = { from: Math.min(anchor, n), to: Math.max(anchor, n), anchor: anchor }; markSelection(); } }
     });
     const chips = el("span", "chips");
+    const expanded = [];
     let under = null, underClass = "";
 
     if (run && run.kind === "blk") {
@@ -957,11 +1234,33 @@ function codeBox(probe, run) {
       if (n >= pathFirst && n <= pathLast) { gut.appendChild(el("span", "path" + (n === pathFirst ? " start" : n === pathLast ? " end" : ""))); }
       if (ran) {
         row.classList.add("ran");
+        // An "if" that ran: did the code under it run too? Said on the line, so the way through reads without guessing.
+        if (/^\s*(\}\s*else\s+)?if\b.*\{\s*$/.test(line.text)) {
+          let next = n + 1;
+          while (probe && next <= probe.endLine && /^\s*(\/\/.*)?$/.test(textOf.get(next) || "")) { next++; }
+          if (probe && next <= probe.endLine) {
+            const went = run.path.includes(next);
+            chips.appendChild(el("span", "branch " + (went ? "yes" : "no"), went ? "went in" : "skipped"));
+          }
+        }
         const hot = run.focal && run.focal.line === n;
         gut.appendChild(el("span", "pdot" + (hot ? " big" : "")));
-        for (const change of run.changes.get(n) || []) {
+        for (const change of moved.get(n) || []) {
           if (hot && change.name === run.focal.name) { continue; }
-          chips.appendChild(chipFor(change.name, change.value));
+          const chip = chipFor(change.name, change.value);
+          if (asObject(String(change.value)) || asContainer(String(change.value))) {
+            const key = n + "/" + change.name;
+            chip.classList.add("expandable");
+            chip.setAttribute("role", "button");
+            chip.tabIndex = 0;
+            chip.title = "Click to see every field";
+            const toggle = (event) => { event.stopPropagation(); if (openChips.has(key)) { openChips.delete(key); } else { openChips.add(key); } paint(true); };
+            chip.addEventListener("mousedown", (event) => event.stopPropagation());
+            chip.addEventListener("click", toggle);
+            chip.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); toggle(event); } });
+            if (openChips.has(key)) { chip.classList.add("openchip"); expanded.push([change.name, change.value]); }
+          }
+          chips.appendChild(chip);
           if (change.was !== null) { chips.appendChild(el("span", "was", "was " + change.was)); }
         }
         if (hot) {
@@ -979,12 +1278,12 @@ function codeBox(probe, run) {
     } else if (run && run.kind === "mth" && run.frames[0].line === n) {
       row.classList.add("ran");
       gut.appendChild(el("span", "pdot big"));
-      const card = el("div", "vals");
-      card.appendChild(el("span", "lbl", "Arriving at this line"));
-      const list = [...run.frames[0].vals].filter(([name]) => name !== "this");
-      if (list.length === 0) { card.appendChild(el("span", "muted", "no local variables here")); }
-      for (const [name, value] of list) { card.appendChild(chipFor(name, value)); }
-      under = card;
+      // The values themselves are in the Variables panel; here only the plain ones, as a hint after the line.
+      const plain = [...run.frames[0].vals].filter(([name, value]) => name !== "this" && !asObject(value) && !asContainer(value)).slice(0, 5);
+      const hint = el("div", "inlinevals");
+      for (const [name, value] of plain) { hint.appendChild(el("span", "iv", name + " = " + (String(value).length > 40 ? String(value).slice(0, 40) + "…" : value))); }
+      if (!plain.length) { hint.appendChild(el("span", "iv muted", "values are in Variables")); }
+      under = hint;
     } else if (errFrames.some((frame) => frame.line === n)) {
       const frame = errFrames.find((candidate) => candidate.line === n);
       const thrown = run.frames[0] === frame;
@@ -992,7 +1291,7 @@ function codeBox(probe, run) {
       gut.appendChild(el("span", "pdot " + (thrown ? "err" : "big")));
       const card = el("div", "vals" + (thrown ? " err" : ""));
       card.appendChild(thrown ? el("span", "msg", run.what) : el("span", "lbl", "The error passed through here, in " + frame.where.split(":")[0]));
-      for (const [name, value] of frame.vals) { if (name !== "this") { card.appendChild(chipFor(name, value, thrown ? "err" : "")); } }
+      card.appendChild(varTable(frame.vals, thrown ? "err" : ""));
       under = card;
     } else if (!run) {
       // No run on screen: show where the watches are.
@@ -1013,8 +1312,25 @@ function codeBox(probe, run) {
     if (sel && n >= sel.from && n <= sel.to) { row.classList.add("sel"); }
     if (line.range) { chips.appendChild(el("span", "was", line.range)); }
     const text = highlight(line.text);
-    row.append(gut, num, text, chips);
+    // A long line leaves no room beside it: its values go on their own row below, where they can wrap.
+    const below = chips.childNodes.length > 0 && line.text.length + chips.textContent.length > 70;
+    if (below) { row.append(gut, num, text); } else { row.append(gut, num, text, chips); }
     box.appendChild(row);
+    if (below) { chips.classList.add("below"); box.appendChild(underRow(chips, "", run && run.kind === "blk" && n < pathLast)); }
+    if (run && run.kind === "blk" && n === pathFirst) {
+      const incoming = [...run.frames[0].vals].filter(([name]) => name !== "this");
+      if (incoming.length) {
+        const card = el("div", "vals");
+        card.appendChild(el("span", "lbl", "Coming in, before this block ran"));
+        card.appendChild(varTable(incoming, ""));
+        box.appendChild(underRow(card, "", n < pathLast));
+      }
+    }
+    if (expanded.length) {
+      const whole = el("div", "vals");
+      whole.appendChild(varTable(expanded, ""));
+      box.appendChild(underRow(whole, "", run && run.kind === "blk" && n < pathLast));
+    }
     if (under) { box.appendChild(underRow(under, underClass, run && run.kind === "blk" && n < pathLast)); }
     if (sel && n === sel.to && !dragging) { box.appendChild(underRow(lineControl(), "", false)); }
   }
@@ -1070,9 +1386,12 @@ function lineControl() {
 // ---- the runs of the open watch ----
 
 function runsPanel(probe) {
+  if (kind(probe) === "mth") { return inspector(probe); }
   const panel = el("aside", "panel runs");
   const k = kind(probe);
-  panel.appendChild(ptitle(k === "blk" ? "Runs through lines " + probe.line + "–" + probe.endLine : k === "err" ? "Errors caught" : "Captures", runs.length.toLocaleString()));
+  const runsTitle = ptitle(k === "blk" ? "Runs through lines " + probe.line + "–" + probe.endLine : k === "err" ? "Errors caught" : "Captures", runs.length.toLocaleString());
+  runsTitle.appendChild(foldButton("runs", "Captures"));
+  panel.appendChild(runsTitle);
   if (runs.length === 0) { panel.appendChild(el("div", "empty", state(probe).text)); return panel; }
   const list = el("div", "stack");
   const pick = (run) => { runId = run.id; paint(); };
@@ -1124,8 +1443,20 @@ function runsPanel(probe) {
     const item = button("pathbtn", null, () => pick(run));
     item.setAttribute("aria-current", String(current === run));
     const top = el("span", "row1");
-    top.append(el("span", "lbl" + (k === "err" ? " err" : ""), k === "err" ? run.what : entry(run) || "no local variables"), el("b", null, clock(run.time)));
+    top.append(el("span", "lbl" + (k === "err" ? " err" : ""), k === "err" ? run.what : "Hit " + clock(run.time)), el("b", null, k === "err" ? clock(run.time) : ""));
     item.appendChild(top);
+    if (k !== "err") {
+      const shown = [...run.frames[0].vals].filter(([name]) => name !== "this");
+      const mini = el("div", "vmini");
+      for (const [name, value] of shown.slice(0, 4)) {
+        const flat = String(value);
+        const object = asObject(flat);
+        mini.append(el("span", "vk", name), el("span", "vv" + (flat === "***" ? " masked" : ""), object ? object.type + " {" + object.fields.length + (object.more ? "+" : "") + " fields}" : flat));
+      }
+      if (shown.length > 4) { mini.append(el("span", "vk", "…"), el("span", "vv nul", (shown.length - 4) + " more, open it on the code")); }
+      if (shown.length === 0) { mini.appendChild(el("span", "vv nul", "no local variables")); }
+      item.appendChild(mini);
+    }
     if (k === "err") {
       const foot = el("span", "row3");
       foot.appendChild(el("span", null, run.frames.map((frame) => frame.where).join("  ←  ")));
@@ -2065,7 +2396,195 @@ function requestDetail(request) {
   return page;
 }
 
-// ---- the drawer: instances, history, people ----
+
+// ---- the settings page: people and what is hidden ----
+
+const prefs = { people: null, rules: null, failure: "", draft: null, dirty: false, note: "", tab: "masking" };
+
+function adminHere() { return Boolean(me && me.allApplications && me.write); }
+
+function listEditor(title, help, key, hint) {
+  const box = el("div", "listed");
+  box.appendChild(el("h4", null, title));
+  box.appendChild(el("p", "hint", help));
+  const chips = el("div", "chips");
+  const draw = () => {
+    chips.replaceChildren();
+    for (const name of prefs.draft[key]) {
+      const chip = el("span", "chip", name);
+      if (adminHere()) {
+        const gone = button("chipx", "×", () => { prefs.draft[key] = prefs.draft[key].filter((item) => item !== name); markDirty(); draw(); });
+        gone.setAttribute("aria-label", "Remove " + name);
+        chip.appendChild(gone);
+      }
+      chips.appendChild(chip);
+    }
+    if (prefs.draft[key].length === 0) { chips.appendChild(el("span", "muted", "Nothing in this list.")); }
+  };
+  draw();
+  box.appendChild(chips);
+  if (adminHere()) {
+    const form = el("form", "addrow");
+    const input = el("input");
+    input.placeholder = hint;
+    input.setAttribute("aria-label", title);
+    input.autocomplete = "off";
+    form.appendChild(input);
+    form.appendChild(button("small", "Add"));
+    form.lastChild.type = "submit";
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const added = input.value.split(",").map((part) => part.trim()).filter((part) => part && !prefs.draft[key].some((item) => item.toLowerCase() === part.toLowerCase()));
+      if (added.length) { prefs.draft[key] = prefs.draft[key].concat(added); markDirty(); draw(); }
+      input.value = "";
+      input.focus();
+    });
+    box.appendChild(form);
+  }
+  return box;
+}
+
+function markDirty() { prefs.dirty = true; prefs.note = "Not saved yet."; const save = $("mask-save"); if (save) { save.disabled = false; $("mask-note").textContent = prefs.note; } }
+
+const SHAPE_LABELS = [
+  ["email", "E-mail addresses"], ["phone", "Phone numbers"], ["card", "Payment card numbers"], ["iban", "Bank account numbers (IBAN)"],
+  ["token", "Web tokens and Bearer or Basic credentials"], ["urlLogin", "Name and password inside a web address"]];
+
+function maskingSection() {
+  const part = el("section", "setpart");
+  part.appendChild(el("h2", null, "What is hidden"));
+  part.appendChild(el("p", "hint", "A value whose name contains one of these shows as *** everywhere: variables, fields, headers and request bodies, for every connected application. Only the names in this list are hidden; a value under any other name is shown, whatever it looks like. Short names (under 5 letters) must match a whole word: \"pin\" hides user_pin, not shipping."));
+  if (!prefs.rules) { part.appendChild(el("div", "empty", prefs.failure || "Loading…")); return part; }
+  const merged = (rules) => Array.from(new Set(rules.names.concat(rules.bodyNames)));
+  if (!prefs.draft) { prefs.draft = { names: merged(prefs.rules), shapes: Object.assign({}, prefs.rules.shapes) }; }
+  const grid = el("div", "setgrid one");
+  grid.appendChild(listEditor("Hidden names", "", "names", "password, salary, passport number"));
+  part.appendChild(grid);
+  if (adminHere()) {
+    const row = el("div", "saverow");
+    const save = button("primary", "Save", async () => {
+      save.disabled = true;
+      try {
+        const names = prefs.draft.names;
+        prefs.rules = await send("/settings/masking", "POST", { names: names, bodyNames: names, showOnly: prefs.rules.showOnly, shapes: prefs.rules.shapes });
+        prefs.draft = null; prefs.dirty = false;
+        prefs.note = "Saved. Connected applications pick it up within a few seconds.";
+        refreshSettings(true);
+      } catch (failure) { save.disabled = false; $("mask-note").textContent = failure.message; $("mask-note").classList.add("bad"); }
+    });
+    save.id = "mask-save"; save.disabled = !prefs.dirty;
+    const note = el("span", "muted", prefs.note); note.id = "mask-note";
+    const reset = button("small", "Show everything", () => {
+      prefs.draft = { names: merged(prefs.rules.defaults), shapes: Object.assign({}, prefs.rules.defaults.shapes) };
+      prefs.dirty = true; prefs.note = "Not saved yet.";
+      refreshSettings(true);
+    });
+    row.appendChild(save); row.appendChild(reset); row.appendChild(note);
+    part.appendChild(row);
+    part.appendChild(el("p", "hint", "Nothing is hidden except the names in this list. Removing a name shows its values. An agent that has not reached this server yet hides sensitive-looking names until it does."));
+  }
+  return part;
+}
+
+function peopleSection() {
+  const globalApps = apps;
+  const part = el("section", "setpart");
+  part.appendChild(el("h2", null, "People"));
+  part.appendChild(el("p", "hint", "Everyone who can sign in here with a name and a password."));
+  if (!adminHere()) { part.appendChild(el("div", "empty", "Only someone who can see and change every application manages people.")); return part; }
+  const list = el("div", "peoplelist");
+  if (!prefs.people) { list.appendChild(el("div", "empty", "Loading…")); }
+  else {
+    list.appendChild(dline("c-people", ["Name", "Sees", "", ""], true));
+    for (const person of prefs.people) {
+      const remove = button("small", "Remove", async () => {
+        try { await send("/people/" + encodeURIComponent(person.name), "DELETE"); } catch (failure) { $("people-result").textContent = failure.message; }
+        refreshSettings(true);
+      });
+      remove.disabled = person.name === me.name;
+      remove.setAttribute("aria-label", "Remove " + person.name);
+      list.appendChild(dline("c-people", [person.name, person.apps.length ? person.apps.join(", ") : "every application", person.write === false ? "can look, cannot change" : "", remove]));
+    }
+  }
+  part.appendChild(list);
+  part.appendChild(el("h3", null, "Add a person"));
+  const form = el("form", "form personform");
+  const field = (text, attrs) => { const label = el("label", null, text); const input = el("input"); Object.assign(input, attrs); label.appendChild(input); form.appendChild(label); return input; };
+  const name = field("Name", { required: true, autocomplete: "off" });
+  const password = field("Password", { type: "password", required: true, autocomplete: "new-password", minLength: 8 });
+  const roleLabel = el("label", null, "Role");
+  const role = el("select");
+  for (const [value, text] of [["change", "Can look and change watches"], ["look", "Can only look"]]) { const option = el("option", null, text); option.value = value; role.appendChild(option); }
+  roleLabel.appendChild(role); form.appendChild(roleLabel);
+  // Access: every application, or a chosen few from the ones that exist.
+  const known = Array.from(new Set((globalApps || []).map((item) => item.app).concat((prefs.people || []).flatMap((person) => person.apps)))).sort();
+  const access = el("fieldset", "access");
+  access.appendChild(el("legend", null, "Access"));
+  const choose = new Set();
+  let everything = true;
+  const all = el("input"); all.type = "radio"; all.name = "access"; all.checked = true;
+  const some = el("input"); some.type = "radio"; some.name = "access";
+  const list2 = el("div", "applist");
+  const drawList = () => {
+    list2.hidden = everything;
+    list2.replaceChildren();
+    if (known.length === 0) { list2.appendChild(el("span", "muted", "No application has connected yet.")); }
+    for (const application of known) {
+      const row = el("label", "check"); const box = el("input"); box.type = "checkbox"; box.checked = choose.has(application);
+      box.addEventListener("change", () => { if (box.checked) { choose.add(application); } else { choose.delete(application); } count.textContent = choose.size ? choose.size + " selected" : "none selected"; });
+      row.append(box, document.createTextNode(" " + application)); list2.appendChild(row);
+    }
+  };
+  const count = el("span", "muted", "none selected");
+  all.addEventListener("change", () => { everything = true; drawList(); });
+  some.addEventListener("change", () => { everything = false; drawList(); });
+  const allRow = el("label", "check"); allRow.append(all, document.createTextNode(" Every application, including ones that connect later"));
+  const someRow = el("label", "check"); someRow.append(some, document.createTextNode(" Only these applications "), count);
+  access.append(allRow, someRow, list2);
+  form.appendChild(access);
+  drawList();
+  const add = el("button", "primary", "Add person"); add.type = "submit"; form.appendChild(add);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!everything && choose.size === 0) { $("people-result").textContent = "Pick at least one application, or choose every application."; return; }
+    try {
+      await send("/people", "POST", { name: name.value.trim(), password: password.value, write: role.value === "change", apps: everything ? [] : Array.from(choose) });
+      $("people-result").textContent = "";
+      refreshSettings(true);
+    } catch (failure) { $("people-result").textContent = failure.message; }
+  });
+  part.appendChild(form);
+  const result = el("p", "problem"); result.id = "people-result"; result.setAttribute("role", "status"); part.appendChild(result);
+  return part;
+}
+
+function settingsView() {
+  const page = el("div", "settings");
+  page.id = "settings-page";
+  const head = el("div", "sethead");
+  head.appendChild(el("h1", null, "Settings"));
+  const tabs = el("div", "settabs");
+  for (const pair of [["masking", "What is hidden"], ["people", "People"]]) {
+    const tab = button("settab", pair[1], () => { prefs.tab = pair[0]; painted = ""; paint(true); });
+    tab.setAttribute("aria-selected", String(prefs.tab === pair[0]));
+    tabs.appendChild(tab);
+  }
+  head.appendChild(tabs);
+  page.appendChild(head);
+  page.appendChild(prefs.tab === "people" ? peopleSection() : maskingSection());
+  if (!prefs.rules && !prefs.failure) { refreshSettings(false); }
+  return page;
+}
+
+// Loads what the page shows, then draws the page again; a draft that is being edited stays as it is.
+async function refreshSettings(redraw) {
+  prefs.failure = "";
+  try { prefs.rules = await api("/settings/masking"); } catch (failure) { prefs.failure = "Could not load: " + failure.message; }
+  if (adminHere()) { try { prefs.people = await api("/people"); } catch (ignored) { prefs.people = []; } }
+  if (view.name === "settings") { painted = ""; paint(true); }
+}
+
+// ---- the drawer: instances and history ----
 
 function dline(columns, cells, head) {
   const node = el("div", "dline " + columns + (head ? " head" : ""));
@@ -2090,7 +2609,7 @@ async function renderHistory() {
   const box = $("audit");
   try {
     const audit = await api("/audit?limit=200");
-    const words = { "probe.create": "started watching", "probe.delete": "stopped watching", "events.read": "looked at captured values", "account.create": "added a person", "account.delete": "removed a person" };
+    const words = { "probe.create": "started watching", "probe.delete": "stopped watching", "events.read": "looked at captured values", "account.create": "added a person", "account.delete": "removed a person", "masking.update": "changed what is hidden" };
     box.replaceChildren(dline("c-audit", ["Time", "Who", "Did what", "Details"], true));
     for (const entryRow of audit.reverse()) { box.appendChild(dline("c-audit", [el("span", "mono muted", clock(entryRow.time)), entryRow.user, words[entryRow.action] || entryRow.action, el("span", "mono muted", entryRow.detail)])); }
   } catch (failure) {
@@ -2098,32 +2617,14 @@ async function renderHistory() {
   }
 }
 
-async function renderPeople() {
-  const box = $("people");
-  try {
-    const people = await api("/people");
-    box.replaceChildren(dline("c-people", ["Name", "Sees", "", ""], true));
-    for (const person of people) {
-      const remove = button("small", "Remove", async () => {
-        try { await send("/people/" + encodeURIComponent(person.name), "DELETE"); } catch (failure) { $("people-result").textContent = failure.message; }
-        renderPeople();
-      });
-      remove.disabled = person.name === me.name;
-      remove.setAttribute("aria-label", "Remove " + person.name);
-      box.appendChild(dline("c-people", [person.name, person.apps.length ? person.apps.join(", ") : "every application", person.write === false ? "can look, cannot change" : "", remove]));
-    }
-  } catch (failure) { box.replaceChildren(el("div", "empty", failure.message)); }
-}
-
 function openDrawer(tab) {
   drawerTab = tab || drawerTab;
   $("drawer").classList.remove("hidden");
   $("scrim").classList.remove("hidden");
   for (const node of document.querySelectorAll(".tab")) { node.setAttribute("aria-selected", String(node.getAttribute("data-tab") === drawerTab)); }
-  for (const name of ["instances", "history", "people"]) { $("pane-" + name).classList.toggle("hidden", name !== drawerTab); }
+  for (const name of ["instances", "history"]) { $("pane-" + name).classList.toggle("hidden", name !== drawerTab); }
   if (drawerTab === "instances") { renderInstances(); }
   if (drawerTab === "history") { renderHistory(); }
-  if (drawerTab === "people") { renderPeople(); }
 }
 
 function closeDrawer() {
@@ -2162,7 +2663,7 @@ async function enter(candidate) {
   const who = me.write ? me.name : me.name + " (can look, cannot change)";
   $("who").textContent = who;
   $("who2").textContent = who;
-  $("tab-people").classList.toggle("hidden", !(me.allApplications && me.write));
+  $("open-prefs").classList.remove("hidden");
   await refresh();
   view = fromHash();
   await mount();
@@ -2200,21 +2701,10 @@ $("health").addEventListener("click", () => openDrawer("instances"));
 $("connect-app").addEventListener("click", () => { found = null; go({ name: "connect" }); });
 $("open-requests").addEventListener("click", () => go({ name: "requests" }));
 $("open-settings").addEventListener("click", () => openDrawer());
+$("open-prefs").addEventListener("click", () => go({ name: "settings" }));
 $("close-settings").addEventListener("click", closeDrawer);
 $("scrim").addEventListener("click", closeDrawer);
 for (const tab of document.querySelectorAll(".tab")) { tab.addEventListener("click", () => openDrawer(tab.getAttribute("data-tab"))); }
-$("add-person").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const body = { name: $("p-name").value.trim(), password: $("p-password").value, write: !$("p-read").checked,
-    apps: $("p-apps").value.split(",").map((part) => part.trim()).filter((part) => part.length > 0) };
-  try {
-    await send("/people", "POST", body);
-    $("people-result").textContent = "";
-    for (const id of ["p-name", "p-password", "p-apps"]) { $(id).value = ""; }
-    renderPeople();
-  } catch (failure) { $("people-result").textContent = failure.message; }
-});
-
 (async () => {
   try {
     const first = await (await fetch("/session")).json();

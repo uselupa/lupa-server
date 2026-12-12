@@ -39,8 +39,8 @@ class ProbeBookTest {
         Map<String, Object> probe = book.create(line(), "ayla");
         assertEquals("p1", probe.get("id"));
         assertEquals("ayla", probe.get("createdBy"));
-        assertEquals(50L, Json.number(probe, "maxHits", 0));
-        assertEquals(10L, Json.number(probe, "rate", 0));
+        assertEquals(1000L, Json.number(probe, "maxHits", 0));
+        assertEquals(100L, Json.number(probe, "rate", 0));
         assertEquals(600L, Json.number(probe, "ttl", 0));
         assertEquals("WAITING_FOR_AGENTS", book.all().get(0).get("status"), "no instance has reported yet");
         book.report("orders", "agent-a", "p1", "ACTIVE", 0, "");
@@ -50,10 +50,10 @@ class ProbeBookTest {
     @Test
     void blocksAndErrorWatchesHaveTheirOwnDefaults() {
         Map<String, Object> block = book.create(line("endLine", 20L), "ayla");
-        assertEquals(300L, Json.number(block, "maxHits", 0));
+        assertEquals(1000L, Json.number(block, "maxHits", 0));
         assertEquals(100L, Json.number(block, "rate", 0));
         Map<String, Object> errors = book.create(Json.object("app", "orders", "kind", "exception", "class", "shop.Coupons"), "ayla");
-        assertEquals(20L, Json.number(errors, "maxHits", 0));
+        assertEquals(200L, Json.number(errors, "maxHits", 0));
     }
 
     @Test

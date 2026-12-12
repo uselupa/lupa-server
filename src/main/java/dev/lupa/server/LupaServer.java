@@ -124,6 +124,7 @@ public final class LupaServer {
         api.sources(new dev.lupa.server.sources.Sources(sources));
         RequestLog requestLog = new RequestLog(new JsonLines(data.resolve("requests.jsonl")), new JsonLines(data.resolve("request-settings.jsonl")), requestDays, keepRequests);
         api.requests(requestLog);
+        api.masking(new dev.lupa.server.settings.MaskingSettings(new JsonLines(data.resolve("masking-settings.jsonl"))));
         api.replay(new dev.lupa.server.requests.Replay(new JsonLines(data.resolve("replay-targets.jsonl")), requestLog));
         // Connecting the programs running on this machine from the web screen: on by default only
         // when nobody else can reach the server.

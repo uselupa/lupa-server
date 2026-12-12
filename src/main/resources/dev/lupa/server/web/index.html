@@ -45,7 +45,8 @@
       <div id="palette" class="palette hidden"></div>
     </div>
     <span id="who" class="who"></span>
-    <button type="button" id="open-settings" class="iconbtn" aria-label="Instances, history and people">
+    <button type="button" id="open-prefs" class="small hidden" title="People and what is hidden">Settings</button>
+    <button type="button" id="open-settings" class="iconbtn" aria-label="Instances and history">
       <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M12 4v12"/></svg>
     </button>
   </header>
@@ -53,12 +54,11 @@
   <div id="view" class="view"></div>
 
   <div id="scrim" class="scrim hidden"></div>
-  <div id="drawer" class="drawer hidden" role="dialog" aria-label="Instances, history and people">
+  <div id="drawer" class="drawer hidden" role="dialog" aria-label="Instances and history">
     <div class="drawer-head">
       <div class="tabs">
         <button type="button" class="tab" data-tab="instances">Instances</button>
         <button type="button" class="tab" data-tab="history">History</button>
-        <button type="button" class="tab hidden" data-tab="people" id="tab-people">People</button>
       </div>
       <button type="button" id="close-settings" class="iconbtn" aria-label="Close"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg></button>
     </div>
@@ -70,19 +70,6 @@
       <div id="pane-history" class="hidden">
         <p class="hint">Who started and stopped what, and who looked at captured values.</p>
         <div id="audit"></div>
-      </div>
-      <div id="pane-people" class="hidden">
-        <p class="hint">Everyone who can sign in here with a name and a password.</p>
-        <div id="people"></div>
-        <h3>Add a person</h3>
-        <form id="add-person" class="form">
-          <label>Name <input id="p-name" required autocomplete="off"></label>
-          <label>Password <input id="p-password" type="password" required autocomplete="new-password"></label>
-          <label>Applications <input id="p-apps" placeholder="empty = all; or orders, billing" autocomplete="off"></label>
-          <label class="check"><input id="p-read" type="checkbox"> Can look, cannot change</label>
-          <button type="submit">Add</button>
-        </form>
-        <p id="people-result" class="problem" role="status" aria-live="polite"></p>
       </div>
     </div>
     <div class="drawer-foot"><span id="who2" class="who"></span><button type="button" id="disconnect">Sign out</button></div>

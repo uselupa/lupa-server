@@ -14,7 +14,7 @@ import dev.lupa.server.storage.JsonLines;
 public final class EventLog {
 
     private static final int IN_MEMORY = 5000;
-    private static final int MAX_TEXT = 4000;
+    private static final int MAX_TEXT = 60_000;
 
     private final JsonLines file;
     private final Deque<Map<String, Object>> recent = new ArrayDeque<>();
