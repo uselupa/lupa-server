@@ -4,7 +4,11 @@
 <meta charset="utf-8">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Lupa</title>
+<script>
+try { var savedTheme = localStorage.getItem("lupa.theme"); if (savedTheme === "light" || savedTheme === "dark") { document.documentElement.dataset.theme = savedTheme; } } catch (ignored) { /* follow the system setting */ }
+</script>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -45,6 +49,7 @@
       <div id="palette" class="palette hidden"></div>
     </div>
     <span id="who" class="who"></span>
+    <button type="button" id="theme" class="small" title="Switch to the other theme" aria-label="Switch to the other theme">Dark</button>
     <button type="button" id="open-prefs" class="small hidden" title="People and what is hidden">Settings</button>
     <button type="button" id="open-settings" class="iconbtn" aria-label="Instances and history">
       <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M12 4v12"/></svg>

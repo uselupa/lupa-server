@@ -13,6 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Web theme contrast
+        run: python3 scripts/check-web-theme.py
       - uses: actions/setup-java@v6
         with:
           distribution: temurin

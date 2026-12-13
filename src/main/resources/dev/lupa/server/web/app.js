@@ -29,6 +29,43 @@ function button(className, text, onClick) {
   return node;
 }
 
+// The theme choice is remembered on this device; "system" follows prefers-color-scheme, and
+// changing the system setting while on "system" re-themes the screen without a reload.
+function themeChoice() {
+  try {
+    const saved = localStorage.getItem("lupa.theme");
+    return saved === "light" || saved === "dark" ? saved : "system";
+  } catch (ignored) { return "system"; }
+}
+
+function themeDark() {
+  const choice = themeChoice();
+  if (choice === "light") { return false; }
+  if (choice === "dark") { return true; }
+  return window.matchMedia("(prefers-color-scheme: dark)").matches;
+}
+
+function applyTheme() {
+  const choice = themeChoice();
+  if (choice === "system") { document.documentElement.removeAttribute("data-theme"); }
+  else { document.documentElement.dataset.theme = choice; }
+  const toggle = $("theme");
+  if (toggle) {
+    const label = themeDark() ? "Switch to light theme" : "Switch to dark theme";
+    toggle.textContent = themeDark() ? "Light" : "Dark";
+    toggle.setAttribute("aria-label", label);
+    toggle.title = label;
+  }
+  for (const node of document.querySelectorAll("[data-theme-choice]")) {
+    node.setAttribute("aria-pressed", String(node.getAttribute("data-theme-choice") === choice));
+  }
+}
+
+function setThemeChoice(choice) {
+  try { localStorage.setItem("lupa.theme", choice); } catch (ignored) { /* kept for this visit only */ }
+  applyTheme();
+}
+
 function icon(path, box) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", box || "0 0 20 20");
@@ -2633,6 +2670,21 @@ function peopleSection() {
   return part;
 }
 
+function appearanceSection() {
+  const part = el("section", "setpart appearance");
+  part.appendChild(el("h2", null, "Appearance"));
+  part.appendChild(el("p", "hint", "Follow your system light or dark setting, or choose one. Your choice is remembered on this device."));
+  const seg = el("div", "seg");
+  for (const pair of [["system", "System"], ["light", "Light"], ["dark", "Dark"]]) {
+    const choice = button("", pair[1], () => setThemeChoice(pair[0]));
+    choice.setAttribute("data-theme-choice", pair[0]);
+    choice.setAttribute("aria-pressed", String(themeChoice() === pair[0]));
+    seg.appendChild(choice);
+  }
+  part.appendChild(seg);
+  return part;
+}
+
 function settingsView() {
   const page = el("div", "settings");
   page.id = "settings-page";
@@ -2646,6 +2698,7 @@ function settingsView() {
   }
   head.appendChild(tabs);
   page.appendChild(head);
+  page.appendChild(appearanceSection());
   page.appendChild(prefs.tab === "people" ? peopleSection() : prefs.tab === "account" ? accountSection() : maskingSection());
   if (!prefs.rules && !prefs.failure) { refreshSettings(false); }
   return page;
@@ -2772,6 +2825,12 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") { closeDrawer(); if (sel) { sel = null; paint(); } }
 });
 document.addEventListener("click", (event) => { if (document.contains(event.target) && !event.target.closest(".finder")) { for (const node of document.querySelectorAll(".palette")) { node.classList.add("hidden"); } } });
+applyTheme();
+$("theme").addEventListener("click", () => setThemeChoice(themeDark() ? "light" : "dark"));
+const colorScheme = window.matchMedia("(prefers-color-scheme: dark)");
+const followSystemTheme = () => { if (themeChoice() === "system") { applyTheme(); } };
+if (colorScheme.addEventListener) { colorScheme.addEventListener("change", followSystemTheme); }
+else if (colorScheme.addListener) { colorScheme.addListener(followSystemTheme); }
 $("health").addEventListener("click", () => openDrawer("instances"));
 $("connect-app").addEventListener("click", () => { found = null; go({ name: "connect" }); });
 $("open-requests").addEventListener("click", () => go({ name: "requests" }));
