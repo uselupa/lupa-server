@@ -1074,7 +1074,7 @@ public final class HttpApi {
         boolean font = file.endsWith(".woff2");
         String type = font ? "font/woff2" : file.endsWith(".js") ? "text/javascript; charset=utf-8"
                 : file.endsWith(".css") ? "text/css; charset=utf-8" : file.endsWith(".svg") ? "image/svg+xml" : "text/html; charset=utf-8";
-        if (!"GET".equals(exchange.getRequestMethod()) || !Set.of("index.html", "app.js", "app.css",
+        if (!"GET".equals(exchange.getRequestMethod()) || !Set.of("index.html", "app.js", "app.css", "theme.js",
                 "ui.woff2", "code.woff2", "display.woff2", "favicon.svg").contains(file)) {
             respond(exchange, 404, error("not found"));
             return;

@@ -116,16 +116,21 @@ def main():
               "hard-coded colour %s is still used outside the theme variables" % colour)
 
     check('id="theme"' in html, "index.html has no theme switch button")
-    check("dataset.theme" in html and 'href="app.css"' in html
-          and html.index("dataset.theme") < html.index('href="app.css"'),
-          "the saved theme is not applied before the stylesheet loads")
+    theme_js = (web / "theme.js").read_text() if (web / "theme.js").is_file() else ""
+    check('<script src="theme.js"></script>' in html and 'href="app.css"' in html
+          and html.index('<script src="theme.js"></script>') < html.index('href="app.css"'),
+          "the saved theme is not applied by theme.js before the stylesheet loads")
+    check(not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", html),
+          "index.html has an inline script, which the server's Content-Security-Policy blocks")
     check('name="color-scheme" content="light dark"' in html, "index.html does not declare light dark colour schemes")
-    check('localStorage.getItem("lupa.theme")' in html and 'localStorage.getItem("lupa.theme")' in js,
+    check('localStorage.getItem("lupa.theme")' in theme_js and 'localStorage.getItem("lupa.theme")' in js,
           "the theme choice is not read from local storage under the same key")
     check('matchMedia("(prefers-color-scheme: dark)")' in js, "app.js does not follow a system theme change")
     check("data-theme-choice" in js and '"system"' in js,
           "Settings has no System/Light/Dark choice to return from an override to the system setting")
-    check('setThemeChoice(themeDark() ? "light" : "dark")' in js, "the top bar switch does not toggle the theme")
+    check('$("theme").addEventListener("click"' in js and "setThemeChoice(" in js, "the top bar switch is not wired")
+    check(not re.search(r"rgba\(255,\s*255,\s*255", css),
+          "a white tint is used in app.css: it is invisible on the light theme, use a theme variable")
 
     if failures:
         for failure in failures:

@@ -415,7 +415,7 @@ button.way.on { background: var(--brand); border-color: var(--brand); color: var
 
 .rflow { display: grid; gap: 2px; padding: 8px 0; }
 .rflow .note { padding: 0 18px 10px; }
-.rfl { display: grid; grid-template-columns: 90px 64px 1fr; gap: 10px; padding: 8px 18px; border-top: 1px solid var(--line, rgba(255,255,255,.07)); align-items: baseline; }
+.rfl { display: grid; grid-template-columns: 90px 64px 1fr; gap: 10px; padding: 8px 18px; border-top: 1px solid var(--line); align-items: baseline; }
 .rfl .rbody { display: grid; gap: 2px; }
 .rfl .rtag { font-size: 11px; opacity: .8; }
 .rfl.http .rtag { color: var(--http); }
@@ -426,7 +426,7 @@ button.way.on { background: var(--brand); border-color: var(--brand); color: var
 .rtracebar { display: flex; gap: 14px; align-items: center; justify-content: space-between; padding: 12px 18px; }
 .rtrace { padding: 8px 0; }
 .rtrace .note { padding: 0 18px 10px; }
-.rnode { display: grid; grid-template-columns: minmax(220px, 40%) 70px 1fr auto; gap: 10px; align-items: center; padding: 5px 18px; border-top: 1px solid var(--line, rgba(255,255,255,.06)); }
+.rnode { display: grid; grid-template-columns: minmax(220px, 40%) 70px 1fr auto; gap: 10px; align-items: center; padding: 5px 18px; border-top: 1px solid var(--line); }
 .rnode .rbar { display: block; height: 6px; border-radius: 3px; background: var(--db); min-width: 2px; }
 .rnode .rname small { margin-left: 6px; }
 .rtitle { padding: 6px 18px 10px; }
@@ -470,7 +470,7 @@ button.way.on { background: var(--brand); border-color: var(--brand); color: var
 .tsearch { flex: 1 1 auto; min-width: 0; min-height: 30px; padding: 4px 10px; font-size: 13px; }
 .tree { display: flex; flex-direction: column; gap: 1px; font: 12.5px/1.45 var(--mono); }
 .trow { display: grid; grid-template-columns: minmax(80px, max-content) minmax(0, 1fr); gap: 4px 12px; padding: 3px 6px; border-radius: 6px; align-items: baseline; }
-.trow:hover, .thead:hover { background: rgba(255, 255, 255, 0.05); }
+.trow:hover, .thead:hover { background: color-mix(in srgb, var(--text) 6%, transparent); }
 .trow .vv { word-break: break-word; white-space: pre-wrap; }
 .tn { display: flex; flex-direction: column; position: relative; }
 .thead { display: flex; align-items: baseline; gap: 8px; width: 100%; text-align: left; border: 0; background: transparent; color: var(--text); padding: 3px 6px; border-radius: 6px; font: inherit; }
@@ -548,7 +548,7 @@ button.way.on { background: var(--brand); border-color: var(--brand); color: var
 .chip.expandable { cursor: pointer; } .chip.expandable:hover, .chip.openchip { background: rgba(255, 200, 87, 0.3); }
 .chip.expandable::after { content: " ▾"; } .chip.openchip::after { content: " ▴"; }
 .branch { font: 600 11px/1 var(--mono); padding: 4px 7px; border-radius: 6px; }
-.branch.yes { background: rgba(120, 220, 150, 0.16); color: var(--ok); } .branch.no { background: rgba(255, 255, 255, 0.08); color: var(--muted); }
+.branch.yes { background: rgba(120, 220, 150, 0.16); color: var(--ok); } .branch.no { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--muted); }
 
 .problem.ok { color: var(--ok); border-color: var(--ok); }
 .rowactions { display: inline-flex; gap: 8px; justify-content: flex-end; }
