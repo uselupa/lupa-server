@@ -73,6 +73,7 @@ public final class HttpApi {
     private final String agentKey;
     private final Map<String, Long> lastRead = new java.util.concurrent.ConcurrentHashMap<>();
     private volatile RequestLog requestLog;
+    private volatile java.util.Set<String> allowedOrigins = java.util.Set.of();
 
     public HttpApi(ProbeBook probes, EventLog events, AuditLog audit, AgentDirectory agents,
                    Users users, Accounts accounts, String agentKey) {
@@ -83,6 +84,40 @@ public final class HttpApi {
         this.agents = agents;
         this.users = users;
         this.agentKey = agentKey;
+    }
+
+    /**
+     * Web pages served from another address may call this server. Only the exact origins given here are
+     * answered; there is no wildcard, and the token travels in a header, never in a cookie.
+     */
+    public void allowOrigins(java.util.Collection<String> origins) {
+        java.util.Set<String> exact = new java.util.HashSet<>();
+        for (String origin : origins) {
+            String trimmed = origin == null ? "" : origin.trim().replaceAll("/+$", "");
+            if (!trimmed.isEmpty()) {
+                exact.add(trimmed);
+            }
+        }
+        this.allowedOrigins = java.util.Set.copyOf(exact);
+    }
+
+    /** Adds the cross-origin headers for an allowed origin. True when the call was a preflight and is already answered. */
+    private boolean crossOrigin(HttpExchange exchange) throws IOException {
+        String origin = exchange.getRequestHeaders().getFirst("Origin");
+        if (origin == null || !allowedOrigins.contains(origin)) {
+            return false;
+        }
+        com.sun.net.httpserver.Headers out = exchange.getResponseHeaders();
+        out.set("Access-Control-Allow-Origin", origin);
+        out.add("Vary", "Origin");
+        if (!"OPTIONS".equals(exchange.getRequestMethod())) {
+            return false;
+        }
+        out.set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+        out.set("Access-Control-Allow-Headers", "Authorization, Content-Type");
+        out.set("Access-Control-Max-Age", "600");
+        exchange.sendResponseHeaders(204, -1);
+        return true;
     }
 
     public void start(String bind, int port, javax.net.ssl.SSLContext tls) throws IOException {
@@ -122,8 +157,11 @@ public final class HttpApi {
         void handle() throws IOException;
     }
 
-    private static void guarded(HttpExchange exchange, Handler handler) throws IOException {
+    private void guarded(HttpExchange exchange, Handler handler) throws IOException {
         try {
+            if (crossOrigin(exchange)) {
+                return;
+            }
             handler.handle();
         } catch (IllegalArgumentException invalid) {
             respond(exchange, 400, error(invalid.getMessage()));

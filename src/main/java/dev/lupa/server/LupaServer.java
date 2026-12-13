@@ -66,10 +66,12 @@ public final class LupaServer {
         int requestDays = 5;
         int keepRequests = 50_000;
         String sources = System.getenv("LUPA_SOURCES");
+        String allowOrigin = System.getenv("LUPA_ALLOW_ORIGIN");
         for (int i = 0; i + 1 < args.length; i += 2) {
             switch (args[i]) {
                 case "--port": port = Integer.parseInt(args[i + 1]); break;
                 case "--sources": sources = args[i + 1]; break;
+                case "--allow-origin": allowOrigin = args[i + 1]; break;
                 case "--bind": bind = args[i + 1]; break;
                 case "--discover": discover = args[i + 1]; break;
                 case "--public-url": publicUrl = args[i + 1]; break;
@@ -121,6 +123,10 @@ public final class LupaServer {
                 eventLog,
                 new AuditLog(new JsonLines(data.resolve("audit.jsonl"))),
                 new AgentDirectory(), users, accounts, agentKey);
+        if (allowOrigin != null && !allowOrigin.isBlank()) {
+            api.allowOrigins(java.util.Arrays.asList(allowOrigin.split(",")));
+            System.out.println("web pages from these addresses may use this server: " + allowOrigin);
+        }
         api.sources(new dev.lupa.server.sources.Sources(sources));
         RequestLog requestLog = new RequestLog(new JsonLines(data.resolve("requests.jsonl")), new JsonLines(data.resolve("request-settings.jsonl")), requestDays, keepRequests);
         api.requests(requestLog);
