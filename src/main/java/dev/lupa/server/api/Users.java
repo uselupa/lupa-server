@@ -79,9 +79,17 @@ public final class Users {
             if (entry.isEmpty() || entry.startsWith("#")) {
                 continue;
             }
-            String[] parts = entry.split(":");
+            String[] parts = entry.split(":", -1);
             boolean roleOk = parts.length < 4 || "read".equals(parts[3]) || "write".equals(parts[3]);
-            if (parts.length < 2 || parts.length > 4 || parts[0].isEmpty() || parts[1].length() < 16 || !roleOk) {
+            boolean emptyApp = false;
+            if (parts.length > 2) {
+                // An empty apps part (name:token::read) or an empty item in a + list (a++b) is a bad
+                // entry, not an application called "": write * for every application instead.
+                for (String app : parts[2].split("\\+", -1)) {
+                    emptyApp |= app.isEmpty();
+                }
+            }
+            if (parts.length < 2 || parts.length > 4 || parts[0].isEmpty() || parts[1].length() < 16 || !roleOk || emptyApp) {
                 System.err.println("ignoring user '" + parts[0] + "': expected name:token[:apps[:read]] "
                         + "with a token of at least 16 characters");
                 continue;

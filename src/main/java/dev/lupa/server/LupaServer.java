@@ -42,6 +42,8 @@ import dev.lupa.server.storage.JsonLines;
  * A user sees every application unless {@code apps} names some, joined with {@code +}; use
  * {@code *} for all. Adding {@code :read} makes the user read-only.
  * Examples: {@code aysel:token}, {@code murad:token:orders+billing}, {@code auditor:token:*:read}.
+ * An empty {@code apps} part ({@code name:token::read}) or an empty item in a {@code +} list
+ * ({@code a++b}) is refused as a bad entry; write {@code *} for every application instead.
  *
  * Users and the agent key can also come from the environment: LUPA_USERS (name:token,name:token)
  * and LUPA_AGENT_KEY. Whatever is missing is generated and printed once at startup.

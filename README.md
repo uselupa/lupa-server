@@ -28,6 +28,8 @@ Build (needs `dev.lupa:lupa-protocol` and `dev.lupa:lupa-agent` installed locall
 
 The runnable jar is `target/lupa-server.jar`. The `Dockerfile` is the server image.
 
+Users are given with `--user name:token[:apps[:read]]` (several allowed, or in the users file, or in `LUPA_USERS`). Omit `apps`, or write `*`, for every application; a list of some applications is joined with `+`, and adding `:read` makes the user read-only. So a read-only user who may see every application is `name:token:*:read`. An empty apps part (`name:token::read`) or an empty item in a `+` list (`a++b`) is refused as a bad entry: write `*` instead of leaving the apps part empty.
+
 Part of [Lupa](https://github.com/uselupa/lupa).
 
 ---
