@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 import dev.lupa.protocol.Json;
@@ -129,7 +130,7 @@ public final class ProbeBook {
                 "expiresAt", createdAt.plusSeconds(ttl).toString());
         probes.put("p" + number, probe);
         save();
-        return view(probe);
+        return view(probe, agent -> true);
     }
 
     public synchronized Map<String, Object> remove(String id) {
@@ -192,32 +193,89 @@ public final class ProbeBook {
         return probe == null ? null : Json.string(probe, "app", null);
     }
 
+    /** Whether a probe with this id exists or existed: its captures can outlive it. */
+    public synchronized boolean given(String id) {
+        return id != null && id.matches("p[1-9]\\d{0,14}") && Long.parseLong(id.substring(1)) <= sequence;
+    }
+
     public synchronized boolean belongsTo(String probeId, String app) {
         Map<String, Object> probe = probes.get(probeId);
         return probe != null && app.equals(probe.get("app"));
     }
 
     public synchronized List<Map<String, Object>> all() {
+        return all(agent -> true);
+    }
+
+    /**
+     * Every probe as shown to users. {@code online} says whether an instance is connected now: a probe that only
+     * instances that have gone had installed is waiting for agents, not active.
+     */
+    public synchronized List<Map<String, Object>> all(Predicate<String> online) {
         List<Map<String, Object>> result = new ArrayList<>();
         for (Map<String, Object> probe : probes.values()) {
-            result.add(view(probe));
+            result.add(view(probe, online));
+        }
+        return result;
+    }
+
+    /**
+     * The probe this request would only repeat: running, by the same person, on the same lines with the same
+     * condition, expressions and instances. Null if there is none, or if the request is not a valid line probe.
+     */
+    public synchronized Map<String, Object> running(Map<String, Object> request, String user) {
+        if (!"line".equals(Json.string(request, "kind", "line"))) {
+            return null; // a second exception watch is refused with its own message
+        }
+        for (Map<String, Object> probe : active(Json.string(request, "app", ""))) {
+            if ("line".equals(probe.get("kind")) && user.equals(probe.get("createdBy"))
+                    && Json.string(request, "class", "").equals(probe.get("class"))
+                    && Json.number(request, "line", -1) == Json.number(probe, "line", 0)
+                    && Json.number(request, "endLine", 0) == Json.number(probe, "endLine", 0)
+                    && Json.string(request, "when", "").trim().equals(Json.string(probe, "when", ""))
+                    && texts(request, "expr").equals(texts(probe, "expr"))
+                    && !refused(probe)
+                    && new java.util.HashSet<>(texts(request, "instances")).equals(new java.util.HashSet<>(texts(probe, "instances")))) {
+                return view(probe, agent -> true);
+            }
+        }
+        return null;
+    }
+
+    /** True when instances have answered and none of them could put the probe in place: asking again is worth a new try. */
+    private boolean refused(Map<String, Object> probe) {
+        Map<String, Map<String, Object>> answers = reports.getOrDefault(Json.string(probe, "id", ""), Map.of());
+        return !answers.isEmpty() && answers.values().stream()
+                .noneMatch(report -> "ACTIVE".equals(report.get("status")) || "PENDING".equals(report.get("status")));
+    }
+
+    private static List<String> texts(Map<String, Object> from, String name) {
+        List<String> result = new ArrayList<>();
+        for (Object item : Json.list(from, name)) {
+            String text = String.valueOf(item).trim();
+            if (!text.isEmpty()) {
+                result.add(text);
+            }
         }
         return result;
     }
 
     /** A probe as shown to users: the request, an overall status, total hits and the per-agent reports. */
-    private Map<String, Object> view(Map<String, Object> probe) {
+    private Map<String, Object> view(Map<String, Object> probe, Predicate<String> online) {
         Map<String, Object> view = new LinkedHashMap<>(probe);
         view.remove("number");
         List<Object> agents = new ArrayList<>();
         long hits = 0;
         boolean active = false;
+        boolean connected = false;
         for (Map<String, Object> report : reports.getOrDefault(Json.string(probe, "id", ""), Map.of()).values()) {
             agents.add(report);
             hits += Json.number(report, "hits", 0);
-            active |= "ACTIVE".equals(report.get("status"));
+            boolean here = online.test(Json.string(report, "agent", ""));
+            connected |= here;
+            active |= here && "ACTIVE".equals(report.get("status"));
         }
-        view.put("status", expired(probe) ? "EXPIRED" : agents.isEmpty() ? "WAITING_FOR_AGENTS" : active ? "ACTIVE" : "NOT_ACTIVE");
+        view.put("status", expired(probe) ? "EXPIRED" : !connected ? "WAITING_FOR_AGENTS" : active ? "ACTIVE" : "NOT_ACTIVE");
         view.put("hits", hits);
         view.put("agents", agents);
         return view;

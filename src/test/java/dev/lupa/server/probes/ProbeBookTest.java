@@ -170,4 +170,48 @@ class ProbeBookTest {
         assertEquals("p3", again.create(line(), "ayla").get("id"), "a number is never given out twice, or old captures would show under a new watch");
         assertNotEquals("p2", again.all().get(1).get("id"));
     }
+
+    @Test
+    void aWatchWaitsForAgentsWhenTheInstancesThatHadItAreGone() {
+        book.create(line(), "ayla");
+        book.report("orders", "agent-a", "p1", "ACTIVE", 7, "");
+        assertEquals("ACTIVE", book.all(agent -> true).get(0).get("status"));
+        Map<String, Object> alone = book.all(agent -> false).get(0);
+        assertEquals("WAITING_FOR_AGENTS", alone.get("status"));
+        assertEquals(7L, Json.number(alone, "hits", 0), "what was captured still counts");
+        book.report("orders", "agent-b", "p1", "LINE_NOT_FOUND", 0, "");
+        assertEquals("NOT_ACTIVE", book.all("agent-b"::equals).get(0).get("status"), "only the instance that is connected counts");
+    }
+
+    @Test
+    void theSameWatchBySamePersonIsFoundAndAnythingElseIsNot() {
+        book.create(line("endLine", 15L, "when", "total > 3"), "ayla");
+        assertEquals("p1", book.running(line("endLine", 15L, "when", " total > 3 ", "ttl", 60L), "ayla").get("id"));
+        assertNull(book.running(line("endLine", 15L, "when", "total > 3"), "murad"), "another person has a watch of their own");
+        assertNull(book.running(line("endLine", 15L), "ayla"), "another condition is another watch");
+        assertNull(book.running(line("endLine", 16L, "when", "total > 3"), "ayla"));
+        assertNull(book.running(line("endLine", 15L, "when", "total > 3", "expr", List.of("total")), "ayla"));
+        assertNull(book.running(line("endLine", 15L, "when", "total > 3", "instances", List.of("agent-a")), "ayla"));
+        book.remove("p1");
+        assertNull(book.running(line("endLine", 15L, "when", "total > 3"), "ayla"));
+    }
+
+    @Test
+    void aWatchThatNoInstanceCouldPlaceMayBeTriedAgain() {
+        book.create(line(), "ayla");
+        book.report("orders", "agent-a", "p1", "LINE_NOT_FOUND", 0, "no code there");
+        assertNull(book.running(line(), "ayla"));
+        book.report("orders", "agent-b", "p1", "PENDING", 0, "");
+        assertEquals("p1", book.running(line(), "ayla").get("id"));
+    }
+
+    @Test
+    void onlyNumbersThatWereGivenOutAreKnown() {
+        book.create(line(), "ayla");
+        book.remove("p1");
+        assertTrue(book.given("p1"), "captures can outlive their watch");
+        for (String id : new String[] {"p2", "p0", "p", "x", "", null, "p99999999999999999999"}) {
+            assertFalse(book.given(id), id);
+        }
+    }
 }

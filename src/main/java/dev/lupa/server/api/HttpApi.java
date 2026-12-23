@@ -71,7 +71,8 @@ public final class HttpApi {
     private final Map<String, java.util.Set<String>> wantedOutlines = new java.util.concurrent.ConcurrentHashMap<>(); // app -> classes
     private final Map<String, java.util.TreeSet<String>> classesByApp = new java.util.concurrent.ConcurrentHashMap<>();
     private final String agentKey;
-    private final Map<String, Long> lastRead = new java.util.concurrent.ConcurrentHashMap<>();
+    private final ReadThrottle reads = new ReadThrottle();
+    private volatile ClientAddress clients = ClientAddress.DIRECT;
     private volatile RequestLog requestLog;
     private volatile java.util.Set<String> allowedOrigins = java.util.Set.of();
 
@@ -99,6 +100,18 @@ public final class HttpApi {
             }
         }
         this.allowedOrigins = java.util.Set.copyOf(exact);
+    }
+
+    /**
+     * The reverse proxies in front of this server, as addresses or ranges separated by commas. Only then is the
+     * address they report used for counting wrong passwords; see {@link ClientAddress}.
+     */
+    public void trustProxies(String proxies) {
+        this.clients = ClientAddress.trusting(proxies);
+    }
+
+    private String address(HttpExchange exchange) {
+        return clients.of(exchange.getRemoteAddress().getAddress(), exchange.getRequestHeaders().get("X-Forwarded-For"));
     }
 
     /** Adds the cross-origin headers for an allowed origin. True when the call was a preflight and is already answered. */
@@ -235,7 +248,7 @@ public final class HttpApi {
             }
         }
         List<Object> loaded = Json.list(request, "classes");
-        if (!loaded.isEmpty()) {
+        if (request.containsKey("classes")) {
             // Names of the application's own classes, so that people can pick one instead of typing it.
             java.util.TreeSet<String> names = classesByApp.computeIfAbsent(app, name -> new java.util.TreeSet<>());
             synchronized (names) {
@@ -286,9 +299,12 @@ public final class HttpApi {
                     "rate", probe.getOrDefault("rate", 10L), "maxHits", probe.get("maxHits"), "ttl", remaining));
         }
         java.util.Set<String> describe = wantedOutlines.remove(app);
+        // Class names live in memory only. After a restart the server has none, and an application that loads
+        // no new classes would never send them again: ask. An older agent ignores the question.
+        boolean sendClasses = !classesByApp.containsKey(app);
         // The hiding rules travel to an agent whenever its copy is not the current one.
         Object rules = masking != null && Json.number(request, "masking", 0) != masking.version() ? masking.get() : "";
-        respond(exchange, 200, Json.write(Json.object("probes", wanted, "masking", rules, "capture", capture, "perMinute", requestLog == null ? 1200 : requestLog.perMinute(app),
+        respond(exchange, 200, Json.write(Json.object("probes", wanted, "masking", rules, "sendClasses", sendClasses, "capture", capture, "perMinute", requestLog == null ? 1200 : requestLog.perMinute(app),
                 "slowMs", requestLog == null ? 800 : requestLog.slowMs(app),
                 "trace", requestLog == null || requestLog.traceFor(app) == null ? "" : requestLog.traceFor(app),
                 "describe", describe == null ? new ArrayList<>() : new ArrayList<>(describe))));
@@ -323,7 +339,7 @@ public final class HttpApi {
             return;
         }
         Map<String, Object> request = Json.parseObject(body(exchange));
-        String address = exchange.getRemoteAddress().getAddress().getHostAddress();
+        String address = address(exchange);
         if (!accounts.changeOwnPassword(user.name, Json.string(request, "current", null), Json.string(request, "password", null), token, address)) {
             respond(exchange, 403, error("the current password is not right"));
             return;
@@ -432,7 +448,7 @@ public final class HttpApi {
             accounts.create(name, password, null, true);
             audit.record(name, "account.create", name + " (first account)");
         }
-        String token = accounts.signIn(name, password, exchange.getRemoteAddress().getAddress().getHostAddress());
+        String token = accounts.signIn(name, password, address(exchange));
         if (token == null) {
             respond(exchange, 401, error("the name or the password is not right"));
             return;
@@ -729,7 +745,7 @@ public final class HttpApi {
             Map<String, Long> perPerson = new java.util.TreeMap<>();
             long running = 0;
             long capturing = 0;
-            for (Map<String, Object> probe : probes.all()) {
+            for (Map<String, Object> probe : probes.all(agents::online)) {
                 String probeApp = Json.string(probe, "app", "");
                 if (!account.sees(probeApp) || (!app.isEmpty() && !app.equals(probeApp))) {
                     continue;
@@ -765,6 +781,13 @@ public final class HttpApi {
             Map<String, Object> request = Json.parseObject(body(exchange));
             if (!account.changes(Json.string(request, "app", ""))) {
                 respond(exchange, 403, error("you are not allowed to set probes in this application"));
+                return;
+            }
+            Map<String, Object> same = probes.running(request, user);
+            if (same != null) {
+                // Pressed twice, or started again by hand: one watch is enough, a second would read every value twice.
+                same.put("existing", true);
+                respond(exchange, 200, Json.write(same));
                 return;
             }
             Map<String, Object> created = probes.create(request, user);
@@ -807,13 +830,12 @@ public final class HttpApi {
         int limit = (int) Math.max(1, Math.min(1000, parse(query.get("limit"), 100)));
         // Captured values can be sensitive even after masking, so reading them is recorded too.
         // A screen that refreshes would otherwise fill the log: one entry a minute per user and application.
-        String reading = user + '|' + query.getOrDefault("app", "*") + '|' + query.getOrDefault("probe", "*");
-        long now = System.currentTimeMillis();
-        Long last = lastRead.put(reading, now);
-        if (last == null || now - last > 60_000) {
-            audit.record(user, "events.read", "app=" + query.getOrDefault("app", "*") + " probe=" + query.getOrDefault("probe", "*") + " limit=" + limit);
-        } else {
-            lastRead.put(reading, last);
+        // Watches that never existed share one entry, so that made-up ids cannot push the rest out of the log.
+        String asked = query.get("probe");
+        String probe = asked == null ? "*" : probes.given(asked) ? asked : "(no such watch)";
+        String app = query.get("app") == null ? "*" : clip(query.get("app"), 64);
+        if (reads.firstInAMinute(user + '|' + app + '|' + probe, System.currentTimeMillis())) {
+            audit.record(user, "events.read", "app=" + app + " probe=" + probe + " limit=" + limit);
         }
         respond(exchange, 200, lines(events.latest(query.get("app"), query.get("probe"), limit)));
     }
@@ -969,7 +991,7 @@ public final class HttpApi {
                 return;
             }
             int limit = (int) Math.max(1, Math.min(500, parse(query.get("limit"), 100)));
-            audit(account, "requests.read", "app=" + app + " status=" + query.getOrDefault("status", "*"));
+            audit(account, "requests.read", "app=" + app + " status=" + (query.getOrDefault("status", "*").matches("\\*|[1-5]xx|\\d{3}|error|ok|slow") ? query.getOrDefault("status", "*") : "(other)"));
             respond(exchange, 200, lines(kept.list(app, query.getOrDefault("status", ""), query.getOrDefault("method", ""),
                     query.getOrDefault("q", ""), query.getOrDefault("since", ""), limit)));
         } else if ("GET".equals(method) && path.startsWith("/requests/")) {
@@ -1080,11 +1102,7 @@ public final class HttpApi {
 
     /** Reading requests is recorded, at most once a minute for the same person and kind of reading. */
     private void audit(User account, String action, String detail) {
-        String reading = account.name + '|' + action + '|' + detail;
-        long now = System.currentTimeMillis();
-        Long last = lastRead.get(reading);
-        if (last == null || now - last > 60_000) {
-            lastRead.put(reading, now);
+        if (reads.firstInAMinute(account.name + '|' + action + '|' + detail, System.currentTimeMillis())) {
             audit.record(account.name, action, detail);
         }
     }

@@ -60,6 +60,12 @@ public final class AgentDirectory {
         return agents.containsKey(id);
     }
 
+    /** True while the instance keeps calling. */
+    public boolean online(String id) {
+        Agent agent = agents.get(id);
+        return agent != null && System.currentTimeMillis() - agent.lastSeen <= ONLINE_MILLIS;
+    }
+
     /** One entry per application, each with its agents. */
     public List<Map<String, Object>> applications() {
         long now = System.currentTimeMillis();

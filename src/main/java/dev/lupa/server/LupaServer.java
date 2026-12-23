@@ -28,7 +28,8 @@ import dev.lupa.server.storage.JsonLines;
  * java -jar lupa-server.jar [--port 7400] [--bind 127.0.0.1] [--data ./lupa-data]
  *                           [--user name:token[:apps[:read]]]... [--users-file file] [--agent-key key]
  *                           [--tls-keystore file.p12] [--keep-events 100000]
- *                           [--request-days 5] [--keep-requests 50000]
+ *                           [--request-days 5] [--keep-requests 50000] [--keep-audit 100000]
+ *                           [--trust-proxy 10.0.0.5,10.1.0.0/16]
  * </pre>
  *
  * With {@code --tls-keystore} the server speaks HTTPS; the keystore is PKCS12 and its password
@@ -36,6 +37,9 @@ import dev.lupa.server.storage.JsonLines;
  * changes. {@code --keep-events} is how many captured events stay on disk; older ones are dropped.
  * Web requests that applications report are kept for {@code --request-days} days (default 5, at most 30)
  * and at most {@code --keep-requests} of them.
+ * {@code --keep-audit} is how many entries the history of who did what holds; older ones are dropped.
+ * {@code --trust-proxy} (or LUPA_TRUST_PROXY) names the reverse proxies in front of this server, so that wrong
+ * passwords are counted for the person behind the proxy and not for everyone who comes through it.
  * {@code --sources /path/to/checkout} (several, separated by commas; or LUPA_SOURCES) lets the web
  * screen show the watched application's source files, so a watch can be put on the line itself.
  *
@@ -65,6 +69,8 @@ public final class LupaServer {
         int keepEvents = 100_000;
         int requestDays = 5;
         int keepRequests = 50_000;
+        int keepAudit = AuditLog.KEEP;
+        String trustProxy = System.getenv("LUPA_TRUST_PROXY");
         String sources = System.getenv("LUPA_SOURCES");
         String allowOrigin = System.getenv("LUPA_ALLOW_ORIGIN");
         for (int i = 0; i + 1 < args.length; i += 2) {
@@ -82,6 +88,8 @@ public final class LupaServer {
                 case "--keep-events": keepEvents = Math.max(1000, Integer.parseInt(args[i + 1])); break;
                 case "--request-days": requestDays = Math.max(1, Math.min(RequestLog.MAX_DAYS, Integer.parseInt(args[i + 1]))); break;
                 case "--keep-requests": keepRequests = Math.max(100, Integer.parseInt(args[i + 1])); break;
+                case "--keep-audit": keepAudit = Math.max(1000, Integer.parseInt(args[i + 1])); break;
+                case "--trust-proxy": trustProxy = args[i + 1]; break;
                 case "--agent-key": agentKey = args[i + 1]; break;
                 default:
                     System.err.println("unknown option " + args[i]);
@@ -121,11 +129,20 @@ public final class LupaServer {
         HttpApi api = new HttpApi(
                 book,
                 eventLog,
-                new AuditLog(new JsonLines(data.resolve("audit.jsonl"))),
+                new AuditLog(new JsonLines(data.resolve("audit.jsonl")), keepAudit),
                 new AgentDirectory(), users, accounts, agentKey);
         if (allowOrigin != null && !allowOrigin.isBlank()) {
             api.allowOrigins(java.util.Arrays.asList(allowOrigin.split(",")));
             System.out.println("web pages from these addresses may use this server: " + allowOrigin);
+        }
+        if (trustProxy != null && !trustProxy.isBlank()) {
+            try {
+                api.trustProxies(trustProxy);
+            } catch (IllegalArgumentException wrong) {
+                System.err.println("--trust-proxy: " + wrong.getMessage());
+                System.exit(2);
+            }
+            System.out.println("the client address is taken from X-Forwarded-For when a request comes from: " + trustProxy);
         }
         api.sources(new dev.lupa.server.sources.Sources(sources));
         RequestLog requestLog = new RequestLog(new JsonLines(data.resolve("requests.jsonl")), new JsonLines(data.resolve("request-settings.jsonl")), requestDays, keepRequests);
