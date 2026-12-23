@@ -131,7 +131,21 @@ class AccountsTest {
         assertThrows(IllegalArgumentException.class, () -> accounts.create("leyla", "short", List.of(), true));
         assertThrows(IllegalArgumentException.class, () -> accounts.create("ayla", "long-password-2", List.of(), true));
     }
+    @Test
+    void accountNamesAreCaseInsensitiveWhenCreating() {
+        IllegalArgumentException exception = assertThrows(
+            IllegalArgumentException.class,
+            () -> accounts.create("AYLA", "long-password-2", List.of(), true)
+        );
 
+        assertEquals("there is already someone called AYLA", exception.getMessage());
+
+        // Original account remains unchanged
+        assertNotNull(accounts.signIn("ayla", "long-password-1"));
+
+        // Sign-in remains case-sensitive
+        assertNull(accounts.signIn("AYLA", "long-password-1"));
+    }
     @Test
     void rightsComeFromTheAccount() {
         accounts.create("reader", "long-password-2", List.of("orders"), false);

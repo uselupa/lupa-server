@@ -125,8 +125,10 @@ public final class Accounts {
         if (password == null || password.length() < 8) {
             throw new IllegalArgumentException("the password needs at least 8 characters");
         }
-        if (byName.containsKey(name)) {
-            throw new IllegalArgumentException("there is already someone called " + name);
+        for (String existingName : byName.keySet()) {
+            if (existingName.equalsIgnoreCase(name)) {
+                throw new IllegalArgumentException("there is already someone called " + name);
+            }
         }
         byte[] salt = new byte[16];
         RANDOM.nextBytes(salt);
