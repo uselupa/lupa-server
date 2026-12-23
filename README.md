@@ -28,6 +28,26 @@ Build (needs `dev.lupa:lupa-protocol` and `dev.lupa:lupa-agent` installed locall
 
 The runnable jar is `target/lupa-server.jar`. The `Dockerfile` is the server image.
 
+## Separate web and desktop clients
+
+By default the server only serves its own web screen; no cross-origin access is
+enabled. To permit an independently hosted web UI or a Tauri desktop client,
+list the origins explicitly (comma-separated):
+
+```sh
+java -jar target/lupa-server.jar --allow-origin 'https://web.example.com,tauri://localhost,http://tauri.localhost'
+```
+
+Alternatively set `LUPA_ALLOW_ORIGIN` to the same value. The command-line option
+takes precedence over the environment variable. List only origins you trust.
+Use the actual web origin (scheme, host and optional port, no path); Tauri uses
+`tauri://localhost` or `http://tauri.localhost` on Windows with its default HTTP
+scheme. If configured to use HTTPS, list `https://tauri.localhost` instead.
+Wildcards, opaque `null` origins and malformed entries are refused. No desktop
+origin is enabled automatically. An allowed preflight receives 204; normal API
+calls still require their existing bearer token. No credentialed cookie CORS
+is enabled. A native Tauri build must still be verified separately.
+
 Part of [Lupa](https://github.com/uselupa/lupa).
 
 ---

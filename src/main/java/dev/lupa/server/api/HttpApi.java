@@ -94,22 +94,46 @@ public final class HttpApi {
         java.util.Set<String> exact = new java.util.HashSet<>();
         for (String origin : origins) {
             String trimmed = origin == null ? "" : origin.trim().replaceAll("/+$", "");
-            if (!trimmed.isEmpty()) {
-                exact.add(trimmed);
+            if (trimmed.isEmpty()) {
+                continue;
             }
+            // The desktop custom scheme is deliberately limited to the Tauri application origin.
+            if (!"tauri://localhost".equals(trimmed) && !isWebOrigin(trimmed)) {
+                throw new IllegalArgumentException("allow-origin requires exact HTTP(S) origins or tauri://localhost");
+            }
+            exact.add(trimmed);
         }
         this.allowedOrigins = java.util.Set.copyOf(exact);
     }
 
+    private static boolean isWebOrigin(String origin) {
+        try {
+            java.net.URI uri = java.net.URI.create(origin);
+            int port = uri.getPort();
+            return ("http".equals(uri.getScheme()) || "https".equals(uri.getScheme()))
+                    && uri.getHost() != null && uri.getRawUserInfo() == null
+                    && "".equals(uri.getRawPath()) && uri.getRawQuery() == null
+                    && uri.getRawFragment() == null && port >= -1 && port <= 65535
+                    && uri.getRawAuthority().equals(uri.getHost() + (port == -1 ? "" : ":" + port));
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+
     /** Adds the cross-origin headers for an allowed origin. True when the call was a preflight and is already answered. */
     private boolean crossOrigin(HttpExchange exchange) throws IOException {
-        String origin = exchange.getRequestHeaders().getFirst("Origin");
-        if (origin == null || !allowedOrigins.contains(origin)) {
+        Set<String> allowed = allowedOrigins;
+        if (allowed.isEmpty()) {
             return false;
         }
         com.sun.net.httpserver.Headers out = exchange.getResponseHeaders();
-        out.set("Access-Control-Allow-Origin", origin);
+        // Responses for absent and refused origins vary too, so a cache cannot mix them.
         out.add("Vary", "Origin");
+        List<String> origins = exchange.getRequestHeaders().get("Origin");
+        if (origins == null || origins.size() != 1 || !allowed.contains(origins.get(0))) {
+            return false;
+        }
+        out.set("Access-Control-Allow-Origin", origins.get(0));
         if (!"OPTIONS".equals(exchange.getRequestMethod())) {
             return false;
         }
