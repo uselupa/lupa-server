@@ -24,6 +24,8 @@ public final class ProbeBook {
     private static final Pattern APP = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,63}");
     private static final Pattern JDK_CLASS = Pattern.compile("(java|javax|jdk|sun|com\\.sun)\\..*");
 
+    private static final String CODE_CHANGED = "CODE_CHANGED";
+
     private final JsonLines file;
     private final Map<String, Map<String, Object>> probes = new LinkedHashMap<>();
     private final Map<String, Map<String, Map<String, Object>>> reports = new LinkedHashMap<>(); // probe -> agent -> state
@@ -158,17 +160,32 @@ public final class ProbeBook {
         List<Map<String, Object>> result = new ArrayList<>();
         for (Map<String, Object> probe : active(app)) {
             List<Object> instances = Json.list(probe, "instances");
-            if (instances.isEmpty() || instances.contains(agent)) {
+            if ((instances.isEmpty() || instances.contains(agent)) && !codeChanged(Json.string(probe, "id", ""), agent)) {
                 result.add(probe);
             }
         }
         return result;
     }
 
-    /** Stores what one agent says about one probe. Reports for probes of another application are ignored. */
-    public synchronized void report(String app, String agent, String probeId, String status, long hits, String note) {
+    /**
+     * Stores what one agent says about one probe. Reports for probes of another application are ignored.
+     *
+     * @param code a short text that stands for the watched code, or empty when the agent does not send one. The first one is
+     *             the code the probe was set on. An instance with other code there runs another version: what it captures
+     *             on these line numbers belongs to other code.
+     */
+    public synchronized void report(String app, String agent, String probeId, String status, long hits, String note, String code) {
         Map<String, Object> probe = probes.get(probeId);
         if (probe == null || !app.equals(probe.get("app"))) {
+            return;
+        }
+        String first = Json.string(probe, "code", "");
+        if (first.isEmpty() && !code.isEmpty()) {
+            probe.put("code", code);
+            save();
+        } else if (otherCode(first, code)) {
+            reports.computeIfAbsent(probeId, key -> new LinkedHashMap<>()).put(agent, Json.object("agent", agent, "status", CODE_CHANGED,
+                    "hits", 0L, "note", "this instance runs other code on these lines"));
             return;
         }
         Map<String, Map<String, Object>> byAgent = reports.computeIfAbsent(probeId, key -> new LinkedHashMap<>());
@@ -184,6 +201,36 @@ public final class ProbeBook {
             probe.put("expiresAt", Instant.now().toString());
             probe.put("ended", "limit");
             save();
+        }
+    }
+
+    /** "java:1a2b" and "java:3c4d" are different code; a text of another kind cannot be compared. */
+    private static boolean otherCode(String first, String now) {
+        return !now.isEmpty() && !first.isEmpty() && !first.equals(now)
+                && first.substring(0, first.indexOf(':') + 1).equals(now.substring(0, now.indexOf(':') + 1));
+    }
+
+    /** Whether this instance runs other code on the lines of the probe than the code the probe was set on. */
+    public synchronized boolean codeChanged(String probeId, String agent) {
+        Map<String, Object> report = reports.getOrDefault(probeId, Map.of()).get(agent);
+        return report != null && CODE_CHANGED.equals(report.get("status"));
+    }
+
+    /** Ends the probes whose code is not running any more: an instance with other code is there, and none with theirs. */
+    public synchronized void endWhereCodeChanged(String app, Predicate<String> online) {
+        for (Map<String, Object> probe : active(app)) {
+            boolean changed = false;
+            boolean stillThere = false;
+            for (Map<String, Object> report : reports.getOrDefault(Json.string(probe, "id", ""), Map.of()).values()) {
+                boolean other = CODE_CHANGED.equals(report.get("status"));
+                changed |= other;
+                stillThere |= !other && online.test(Json.string(report, "agent", ""));
+            }
+            if (changed && !stillThere) {
+                probe.put("expiresAt", Instant.now().toString());
+                probe.put("ended", "changed");
+                save();
+            }
         }
     }
 
@@ -264,6 +311,7 @@ public final class ProbeBook {
     private Map<String, Object> view(Map<String, Object> probe, Predicate<String> online) {
         Map<String, Object> view = new LinkedHashMap<>(probe);
         view.remove("number");
+        view.remove("code");
         List<Object> agents = new ArrayList<>();
         long hits = 0;
         boolean active = false;

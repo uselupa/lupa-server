@@ -7,6 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -16,6 +17,7 @@ import dev.lupa.protocol.Json;
 /**
  * Plain files with one JSON object per line. Good enough for a single server, readable with any
  * text tool, and easy to replace with a database later: nothing outside this package touches files.
+ * They hold captured values, password hashes and who did what, so only the user the server runs as may read them.
  */
 public final class JsonLines {
 
@@ -25,13 +27,38 @@ public final class JsonLines {
         this.file = file;
         try {
             Files.createDirectories(file.toAbsolutePath().getParent());
+            if (Files.exists(file)) {
+                ownerOnly(file); // written by a version that left it readable for everybody
+            }
         } catch (IOException failure) {
             throw new UncheckedIOException(failure);
         }
     }
 
+    /** Makes a file readable and writable for its owner alone. A file system without such permissions is left as it is. */
+    public static void ownerOnly(Path file) {
+        try {
+            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"));
+        } catch (UnsupportedOperationException | IOException notPosixOrNotOurs) {
+            // Windows, or a file that belongs to somebody else: the server works all the same
+        }
+    }
+
+    /** An empty file that nobody else can open, not even in the moment before the first line is in it. */
+    private static void prepare(Path file) throws IOException {
+        if (Files.exists(file)) {
+            return;
+        }
+        try {
+            Files.createFile(file, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+        } catch (UnsupportedOperationException notPosix) {
+            Files.createFile(file);
+        }
+    }
+
     public synchronized void append(Map<String, Object> record) {
         try {
+            prepare(file);
             Files.writeString(file, Json.write(record) + "\n", StandardCharsets.UTF_8,
                     StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         } catch (IOException failure) {
@@ -47,6 +74,8 @@ public final class JsonLines {
         }
         try {
             Path temporary = file.resolveSibling(file.getFileName() + ".tmp");
+            Files.deleteIfExists(temporary);
+            prepare(temporary);
             Files.writeString(temporary, text.toString(), StandardCharsets.UTF_8);
             Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException failure) {
@@ -65,6 +94,8 @@ public final class JsonLines {
                 return;
             }
             Path temporary = file.resolveSibling(file.getFileName() + ".tmp");
+            Files.deleteIfExists(temporary);
+            prepare(temporary);
             Files.write(temporary, lines.subList(lines.size() - keep, lines.size()), StandardCharsets.UTF_8);
             Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException failure) {

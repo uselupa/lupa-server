@@ -21,6 +21,10 @@ public final class MaskingSettings {
     /** Shapes of text that are hidden wherever they appear, whatever the field is called. */
     public static final List<String> SHAPES = List.of("email", "phone", "card", "iban", "token", "urlLogin");
 
+    private static final List<String> LISTS = List.of("names", "bodyNames", "showOnly");
+    /** What the answer to a reading holds besides the lists: a script may send all of it back. */
+    private static final List<String> IGNORED = List.of("shapes", "version", "defaults");
+
     private final JsonLines file;
     private Map<String, Object> current;
 
@@ -53,9 +57,21 @@ public final class MaskingSettings {
         return defaults();
     }
 
-    /** Replaces the rules. Throws {@link IllegalArgumentException} with a message for the person if they are not valid. */
+    /** Replaces the lists that are given. Throws {@link IllegalArgumentException} with a message for the person if they are not valid. */
     @SuppressWarnings("unchecked")
     public synchronized Map<String, Object> update(Map<String, Object> request) {
+        // A list that is misspelled or left out must not count as an empty one: that would show what was hidden, and nobody would be told.
+        for (String key : request.keySet()) {
+            if (!LISTS.contains(key) && !IGNORED.contains(key)) {
+                throw new IllegalArgumentException("'" + key + "' is not a list this server knows; the lists are names, bodyNames and showOnly");
+            }
+            if (LISTS.contains(key) && !(request.get(key) instanceof List)) {
+                throw new IllegalArgumentException("'" + key + "' has to be a list, an empty one is []");
+            }
+        }
+        if (LISTS.stream().noneMatch(request::containsKey)) {
+            throw new IllegalArgumentException("send at least one of the lists names, bodyNames and showOnly; a list that is left out stays as it is");
+        }
         List<Object> names = clean(request, "names");
         List<Object> bodyNames = clean(request, "bodyNames");
         List<Object> showOnly = clean(request, "showOnly");
@@ -66,10 +82,10 @@ public final class MaskingSettings {
         return get();
     }
 
-    private static List<Object> clean(Map<String, Object> request, String key) {
+    private List<Object> clean(Map<String, Object> request, String key) {
         List<Object> out = new ArrayList<>();
         java.util.Set<String> seen = new java.util.LinkedHashSet<>();
-        for (Object item : Json.list(request, key)) {
+        for (Object item : Json.list(request.containsKey(key) ? request : current, key)) {
             String name = String.valueOf(item).trim();
             if (name.isEmpty()) {
                 continue;

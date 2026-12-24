@@ -85,6 +85,13 @@ public final class HttpApi {
         this.agents = agents;
         this.users = users;
         this.agentKey = agentKey;
+        accounts.watcher((name, address, locked) -> {
+            String who = name == null ? "(unknown name)" : name;
+            audit.record(who, "session.refused", "wrong password, from " + address);
+            if (locked) {
+                audit.record(who, "session.locked", "too many wrong passwords from " + address + "; locked for a minute");
+            }
+        });
     }
 
     /**
@@ -264,9 +271,10 @@ public final class HttpApi {
             if (item instanceof Map) {
                 Map<String, Object> report = (Map<String, Object>) item;
                 probes.report(app, agent, Json.string(report, "id", ""), clip(Json.string(report, "status", "UNKNOWN"), 30),
-                        Json.number(report, "hits", 0), clip(Json.string(report, "note", ""), 500));
+                        Json.number(report, "hits", 0), clip(Json.string(report, "note", ""), 500), clip(Json.string(report, "code", ""), 40));
             }
         }
+        probes.endWhereCodeChanged(app, agents::online);
         int accepted = 0;
         for (Object item : Json.list(request, "events")) {
             if (!(item instanceof Map) || accepted == MAX_EVENTS_PER_SYNC) {
@@ -274,7 +282,8 @@ public final class HttpApi {
             }
             Map<String, Object> event = (Map<String, Object>) item;
             String probe = Json.string(event, "probe", "");
-            if (probes.belongsTo(probe, app)) { // an agent can only add events to probes of its own application
+            // an agent can only add events to probes of its own application, and only from the code they were set on
+            if (probes.belongsTo(probe, app) && !probes.codeChanged(probe, agent)) {
                 events.add(app, agent, host, probe, Json.string(event, "time", ""), Json.string(event, "location", ""),
                         Json.string(event, "text", ""), Json.number(event, "run", 0));
                 accepted++;
@@ -453,6 +462,7 @@ public final class HttpApi {
             respond(exchange, 401, error("the name or the password is not right"));
             return;
         }
+        audit.record(name, "session.open", "from " + address(exchange));
         respond(exchange, 200, Json.write(Json.object("token", token, "name", name)));
     }
 

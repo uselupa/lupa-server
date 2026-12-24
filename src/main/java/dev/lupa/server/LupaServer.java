@@ -112,11 +112,7 @@ public final class LupaServer {
                 agentKey = random();
                 Files.createDirectories(data);
                 Files.writeString(kept, agentKey + "\n");
-                try {
-                    Files.setPosixFilePermissions(kept, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
-                } catch (UnsupportedOperationException | java.io.IOException notPosix) {
-                    // the file keeps the permissions of the data folder
-                }
+                JsonLines.ownerOnly(kept);
             }
             String address = ("0.0.0.0".equals(bind) ? "<this machine's address>" : bind) + ":" + port;
             System.out.println("to connect an application, start it with this agent option (the key is kept in " + kept + "):");

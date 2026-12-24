@@ -13,8 +13,8 @@ import java.util.stream.Stream;
 /**
  * The source files of the watched applications, read from checkouts on this machine
  * ({@code --sources /path/to/checkout,/another}). The web screen shows a class's file so that a
- * watch can be put on the line itself. Only {@code .java} files under the given folders are ever
- * read, and nothing is written.
+ * watch can be put on the line itself. Only {@code .java} and {@code .py} files under the given
+ * folders are ever read, and nothing is written.
  */
 public final class Sources {
 

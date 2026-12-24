@@ -44,7 +44,7 @@ class ProbeBookTest {
         assertEquals(100L, Json.number(probe, "rate", 0));
         assertEquals(600L, Json.number(probe, "ttl", 0));
         assertEquals("WAITING_FOR_AGENTS", book.all().get(0).get("status"), "no instance has reported yet");
-        book.report("orders", "agent-a", "p1", "ACTIVE", 0, "");
+        book.report("orders", "agent-a", "p1", "ACTIVE", 0, "", "");
         assertEquals("ACTIVE", book.all().get(0).get("status"));
     }
 
@@ -68,7 +68,7 @@ class ProbeBookTest {
     @Test
     void hitLimitKeepsOriginalCreationAndTtl() {
         Map<String, Object> probe = book.create(line("ttl", 600L, "maxHits", 1L), "ayla");
-        book.report("orders", "agent-a", (String) probe.get("id"), "ACTIVE", 1, "");
+        book.report("orders", "agent-a", (String) probe.get("id"), "ACTIVE", 1, "", "");
         Map<String, Object> ended = book.all().get(0);
         assertEquals(probe.get("createdAt"), ended.get("createdAt"));
         assertEquals(600L, Json.number(ended, "ttl", 0));
@@ -135,9 +135,9 @@ class ProbeBookTest {
     @Test
     void theHitBudgetIsSharedByAllInstances() {
         book.create(line("maxHits", 10L), "ayla");
-        book.report("orders", "agent-a", "p1", "ACTIVE", 6, "");
+        book.report("orders", "agent-a", "p1", "ACTIVE", 6, "", "");
         assertEquals(1, book.active("orders").size());
-        book.report("orders", "agent-b", "p1", "ACTIVE", 5, "");
+        book.report("orders", "agent-b", "p1", "ACTIVE", 5, "", "");
         assertTrue(book.active("orders").isEmpty(), "6 + 5 hits used up a budget of 10");
         Map<String, Object> view = book.all().get(0);
         assertEquals("EXPIRED", view.get("status"));
@@ -147,7 +147,7 @@ class ProbeBookTest {
     @Test
     void aReportFromAnotherApplicationIsIgnored() {
         book.create(line(), "ayla");
-        book.report("billing", "agent-x", "p1", "ACTIVE", 500, "");
+        book.report("billing", "agent-x", "p1", "ACTIVE", 500, "", "");
         assertEquals(0L, Json.number(book.all().get(0), "hits", -1));
     }
 
@@ -174,12 +174,12 @@ class ProbeBookTest {
     @Test
     void aWatchWaitsForAgentsWhenTheInstancesThatHadItAreGone() {
         book.create(line(), "ayla");
-        book.report("orders", "agent-a", "p1", "ACTIVE", 7, "");
+        book.report("orders", "agent-a", "p1", "ACTIVE", 7, "", "");
         assertEquals("ACTIVE", book.all(agent -> true).get(0).get("status"));
         Map<String, Object> alone = book.all(agent -> false).get(0);
         assertEquals("WAITING_FOR_AGENTS", alone.get("status"));
         assertEquals(7L, Json.number(alone, "hits", 0), "what was captured still counts");
-        book.report("orders", "agent-b", "p1", "LINE_NOT_FOUND", 0, "");
+        book.report("orders", "agent-b", "p1", "LINE_NOT_FOUND", 0, "", "");
         assertEquals("NOT_ACTIVE", book.all("agent-b"::equals).get(0).get("status"), "only the instance that is connected counts");
     }
 
@@ -199,9 +199,9 @@ class ProbeBookTest {
     @Test
     void aWatchThatNoInstanceCouldPlaceMayBeTriedAgain() {
         book.create(line(), "ayla");
-        book.report("orders", "agent-a", "p1", "LINE_NOT_FOUND", 0, "no code there");
+        book.report("orders", "agent-a", "p1", "LINE_NOT_FOUND", 0, "no code there", "");
         assertNull(book.running(line(), "ayla"));
-        book.report("orders", "agent-b", "p1", "PENDING", 0, "");
+        book.report("orders", "agent-b", "p1", "PENDING", 0, "", "");
         assertEquals("p1", book.running(line(), "ayla").get("id"));
     }
 
@@ -213,5 +213,42 @@ class ProbeBookTest {
         for (String id : new String[] {"p2", "p0", "p", "x", "", null, "p99999999999999999999"}) {
             assertFalse(book.given(id), id);
         }
+    }
+
+    private static final String BLOCK = "{\"app\":\"orders\",\"class\":\"shop.OrderService\",\"line\":30,\"endLine\":38}";
+
+    @Test
+    void aProbeEndsWhenOnlyOtherCodeIsRunning() {
+        ProbeBook book = new ProbeBook(new JsonLines(folder.resolve("changed.jsonl")));
+        String id = (String) book.create(Json.parseObject(BLOCK), "ayla").get("id");
+        java.util.Set<String> online = new java.util.HashSet<>(java.util.Set.of("old", "new"));
+        book.report("orders", "old", id, "ACTIVE", 3, "", "python:aaa");
+        book.report("orders", "new", id, "ACTIVE", 4, "", "python:bbb");
+        assertTrue(book.codeChanged(id, "new"));
+        assertFalse(book.codeChanged(id, "old"));
+        assertEquals(1, book.active("orders", "old").size());
+        assertEquals(0, book.active("orders", "new").size(), "an instance with other code is not asked to watch these lines");
+        book.endWhereCodeChanged("orders", online::contains);
+        assertEquals(1, book.active("orders").size(), "an instance with the old code is still there, as in a rolling deployment");
+        online.remove("old");
+        book.endWhereCodeChanged("orders", online::contains);
+        assertEquals(0, book.active("orders").size());
+        assertEquals("changed", book.all().get(0).get("ended"));
+        assertEquals(3L, book.all().get(0).get("hits"), "what the other code reported does not count");
+    }
+
+    @Test
+    void theSameCodeAfterARestartGoesOn() {
+        ProbeBook book = new ProbeBook(new JsonLines(folder.resolve("same.jsonl")));
+        String id = (String) book.create(Json.parseObject(BLOCK), "ayla").get("id");
+        book.report("orders", "old", id, "ACTIVE", 3, "", "python:aaa");
+        book = new ProbeBook(new JsonLines(folder.resolve("same.jsonl")));
+        book.report("orders", "again", id, "ACTIVE", 0, "", "python:aaa");
+        book.report("orders", "older-agent", id, "ACTIVE", 0, "", "");
+        book.report("orders", "other-kind", id, "ACTIVE", 0, "", "java:ccc");
+        book.endWhereCodeChanged("orders", agent -> agent.equals("again"));
+        assertEquals(1, book.active("orders").size());
+        assertFalse(book.codeChanged(id, "older-agent"));
+        assertFalse(book.codeChanged(id, "other-kind"));
     }
 }

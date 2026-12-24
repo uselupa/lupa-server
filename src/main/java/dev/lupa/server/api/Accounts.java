@@ -42,6 +42,7 @@ public final class Accounts {
     private final Map<String, Map<String, Object>> byName = new LinkedHashMap<>();
     private final Map<String, Session> sessions = new ConcurrentHashMap<>();
     private final Map<String, long[]> failures = new HashMap<>(); // "name\naddress" or "\naddress" -> {count, lockedUntil, last}
+    private Watcher watcher = (name, address, locked) -> { };
     private LongSupplier clock = System::currentTimeMillis;
     private long lastSweep;
     private final String setupCode = random(9);
@@ -155,6 +156,19 @@ public final class Accounts {
         return people;
     }
 
+    /** Is told about every wrong password. */
+    interface Watcher {
+        /**
+         * @param name   the account it was tried for, or null when there is none of that name: what was typed there may be a password
+         * @param locked whether this one was the last before the name or the address is locked for a minute
+         */
+        void refused(String name, String address, boolean locked);
+    }
+
+    void watcher(Watcher watcher) {
+        this.watcher = watcher;
+    }
+
     /** For tests: the time the counters go by. */
     void useClock(LongSupplier clock) {
         synchronized (failures) {
@@ -219,14 +233,18 @@ public final class Accounts {
         byte[] salt = account == null ? new byte[16] : Base64.getDecoder().decode(Json.string(account, "salt", ""));
         boolean right = account != null && password != null && MessageDigest.isEqual(
                 hash(password, salt).getBytes(), Json.string(account, "hash", "").getBytes());
+        boolean locked = false;
         synchronized (failures) {
             now = clock.getAsLong();
-            if (!right) {
-                fail(pair, NAME_FAILURES, now);
-                fail(where, ADDRESS_FAILURES, now);
-                return null;
+            if (right) {
+                failures.remove(pair);
+            } else {
+                locked = fail(pair, NAME_FAILURES, now) | fail(where, ADDRESS_FAILURES, now);
             }
-            failures.remove(pair);
+        }
+        if (!right) {
+            watcher.refused(account == null ? null : name, address, locked);
+            return null;
         }
         return account;
     }
@@ -287,7 +305,8 @@ public final class Accounts {
         return tally != null && tally[1] > now;
     }
 
-    private void fail(String key, int limit, long now) {
+    /** Counts one more wrong password. True if it is the one that locks. */
+    private boolean fail(String key, int limit, long now) {
         long[] tally = failures.computeIfAbsent(key, ignored -> new long[3]);
         if (now - tally[2] > FORGET_MILLIS) {
             tally[0] = 0;
@@ -296,7 +315,9 @@ public final class Accounts {
         if (++tally[0] >= limit) {
             tally[0] = 0;
             tally[1] = now + LOCK_MILLIS;
+            return true;
         }
+        return false;
     }
 
     /** Drops the counters nobody needs: no lock running and nothing wrong in the last ten minutes. */

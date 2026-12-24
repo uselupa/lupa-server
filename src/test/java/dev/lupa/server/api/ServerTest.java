@@ -115,6 +115,57 @@ class ServerTest {
         assertTrue(get("/probes").body().contains("\"status\":\"WAITING_FOR_AGENTS\",\"hits\":3"), get("/probes").body());
     }
 
+    private String post(String path, String body) throws Exception {
+        HttpResponse<String> answer = send(HttpRequest.newBuilder(URI.create(base + path)).header("Authorization", "Bearer " + TOKEN)
+                .POST(HttpRequest.BodyPublishers.ofString(body)));
+        return answer.statusCode() + " " + answer.body();
+    }
+
+    @Test
+    void capturesOfChangedCodeAreNotKept() throws Exception {
+        watch(TOKEN, "");
+        sync(",\"probes\":[{\"id\":\"p1\",\"status\":\"ACTIVE\",\"hits\":1,\"code\":\"java:aa\"}]");
+        String other = "{\"agent\":\"a2\",\"app\":\"orders\",\"probes\":[{\"id\":\"p1\",\"status\":\"ACTIVE\",\"hits\":1,\"code\":\"java:bb\"}],"
+                + "\"events\":[{\"time\":\"t\",\"probe\":\"p1\",\"location\":\"Orders:12\",\"text\":\"other=1\"}]}";
+        HttpResponse<String> answer = send(HttpRequest.newBuilder(URI.create(base + "/agent/sync")).header("X-Lupa-Agent-Key", KEY)
+                .POST(HttpRequest.BodyPublishers.ofString(other)));
+        assertTrue(answer.body().contains("\"probes\":[]"), answer.body());
+        assertFalse(get("/events?app=orders&probe=p1").body().contains("other=1"));
+        assertTrue(get("/probes").body().contains("\"status\":\"ACTIVE\""), get("/probes").body());
+    }
+
+    @Test
+    void theHistoryHasSignInsWrongPasswordsAndLocks() throws Exception {
+        assertEquals(200, signIn("long-password-1", "1.1.1.1"));
+        for (int i = 0; i < 6; i++) {
+            signIn("wrong-password", "1.1.1.1");
+        }
+        send(HttpRequest.newBuilder(URI.create(base + "/session")).POST(HttpRequest.BodyPublishers.ofString("{\"name\":\"my-secret-typed-here\",\"password\":\"x\"}")));
+        String history = get("/audit?limit=100").body();
+        assertEquals(1, history.split("session.open", -1).length - 1, history);
+        assertEquals(6, history.split("session.refused", -1).length - 1, "five for the name until it was locked, one for the unknown name: " + history);
+        assertEquals(1, history.split("session.locked", -1).length - 1, history);
+        assertTrue(history.contains("(unknown name)"), history);
+        assertFalse(history.contains("my-secret-typed-here") || history.contains("wrong-password"), "what was typed is not written down: " + history);
+    }
+
+    @Test
+    void onlyTheOwnerCanReadTheDataFiles() throws Exception {
+        java.nio.file.Files.writeString(folder.resolve("old.jsonl"), "{}\n");
+        java.nio.file.Files.setPosixFilePermissions(folder.resolve("old.jsonl"), java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--"));
+        new JsonLines(folder.resolve("old.jsonl"));
+        watch(TOKEN, "");
+        signIn("long-password-1", "1.1.1.1");
+        sync(",\"events\":[{\"time\":\"t\",\"probe\":\"p1\",\"location\":\"Orders:12\",\"text\":\"a=1\"}]");
+        try (java.util.stream.Stream<Path> files = java.nio.file.Files.list(folder)) {
+            List<Path> all = files.toList();
+            assertTrue(all.size() >= 6, all.toString());
+            for (Path file : all) {
+                assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(java.nio.file.Files.getPosixFilePermissions(file)), file.toString());
+            }
+        }
+    }
+
     @Test
     void capturesKeepTheNumberOfTheirRun() throws Exception {
         watch(TOKEN, "");
