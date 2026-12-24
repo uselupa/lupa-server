@@ -29,10 +29,13 @@ public final class EventLog {
         recent.addAll(file.tail(IN_MEMORY));
     }
 
-    public synchronized void add(String app, String agent, String host, String probe, String time, String location, String text) {
+    public synchronized void add(String app, String agent, String host, String probe, String time, String location, String text, long run) {
         Map<String, Object> event = Json.object("received", Instant.now().toString(), "time", clip(time, 40),
                 "app", app, "agent", agent, "host", host, "probe", probe,
                 "location", clip(location, 200), "text", clip(text, MAX_TEXT));
+        if (run > 0) { // an older agent does not say which captures belong together
+            event.put("run", run);
+        }
         file.append(event);
         if (++sinceTrim >= Math.max(100, keepOnDisk / 10)) {
             sinceTrim = 0;

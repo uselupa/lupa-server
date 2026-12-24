@@ -116,6 +116,16 @@ class ServerTest {
     }
 
     @Test
+    void capturesKeepTheNumberOfTheirRun() throws Exception {
+        watch(TOKEN, "");
+        sync(",\"events\":[{\"time\":\"t1\",\"probe\":\"p1\",\"location\":\"Orders:4\",\"text\":\"a=1\",\"run\":7},"
+                + "{\"time\":\"t2\",\"probe\":\"p1\",\"location\":\"Orders:5\",\"text\":\"a=1\"}]");
+        String body = get("/events?app=orders&probe=p1").body();
+        assertTrue(body.contains("\"location\":\"Orders:4\",\"text\":\"a=1\",\"run\":7"), body);
+        assertTrue(body.contains("\"location\":\"Orders:5\",\"text\":\"a=1\"}"), "an older agent sends no number: " + body);
+    }
+
+    @Test
     void pressingWatchTwiceKeepsOneWatch() throws Exception {
         assertEquals(201, watch(TOKEN, "").statusCode());
         HttpResponse<String> again = watch(TOKEN, "");

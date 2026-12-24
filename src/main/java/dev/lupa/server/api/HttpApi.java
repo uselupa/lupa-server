@@ -276,7 +276,7 @@ public final class HttpApi {
             String probe = Json.string(event, "probe", "");
             if (probes.belongsTo(probe, app)) { // an agent can only add events to probes of its own application
                 events.add(app, agent, host, probe, Json.string(event, "time", ""), Json.string(event, "location", ""),
-                        Json.string(event, "text", ""));
+                        Json.string(event, "text", ""), Json.number(event, "run", 0));
                 accepted++;
             }
         }

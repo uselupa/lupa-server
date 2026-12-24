@@ -19,9 +19,9 @@ class EventLogAndAgentsTest {
     @Test
     void eventsAreKeptPerApplicationAndWatch() {
         EventLog log = new EventLog(new JsonLines(folder.resolve("events.jsonl")), 1000);
-        log.add("orders", "agent-a", "host-1", "p1", "2026-12-11T10:00:00.000Z", "OrderService:12", "total=1");
-        log.add("orders", "agent-a", "host-1", "p2", "2026-12-11T10:00:01.000Z", "OrderService:13", "total=2");
-        log.add("billing", "agent-b", "host-2", "p3", "2026-12-11T10:00:02.000Z", "Invoice:5", "sum=3");
+        log.add("orders", "agent-a", "host-1", "p1", "2026-12-11T10:00:00.000Z", "OrderService:12", "total=1", 0);
+        log.add("orders", "agent-a", "host-1", "p2", "2026-12-11T10:00:01.000Z", "OrderService:13", "total=2", 0);
+        log.add("billing", "agent-b", "host-2", "p3", "2026-12-11T10:00:02.000Z", "Invoice:5", "sum=3", 0);
         assertEquals(2, log.latest("orders", null, 10).size());
         assertEquals(1, log.latest("orders", "p2", 10).size());
         assertEquals("total=2", log.latest("orders", "p2", 10).get(0).get("text"));
@@ -33,8 +33,8 @@ class EventLogAndAgentsTest {
     void eventsAndTheHighestWatchNumberSurviveARestart() {
         JsonLines file = new JsonLines(folder.resolve("events.jsonl"));
         EventLog log = new EventLog(file, 1000);
-        log.add("orders", "agent-a", "host-1", "p7", "2026-12-11T10:00:00.000Z", "OrderService:12", "total=1");
-        log.add("orders", "agent-a", "host-1", "p12", "2026-12-11T10:00:01.000Z", "OrderService:13", "total=2");
+        log.add("orders", "agent-a", "host-1", "p7", "2026-12-11T10:00:00.000Z", "OrderService:12", "total=1", 0);
+        log.add("orders", "agent-a", "host-1", "p12", "2026-12-11T10:00:01.000Z", "OrderService:13", "total=2", 0);
         EventLog again = new EventLog(new JsonLines(folder.resolve("events.jsonl")), 1000);
         assertEquals(2, again.latest("orders", null, 10).size());
         assertEquals(12, again.highestProbeNumber());
