@@ -64,7 +64,7 @@ public final class Discovery {
         try {
             return Processes.attach(pid, agentJar().toString(), "server=" + serverUrl + ",app=" + app + ",key=" + agentKey + ",stderr=off");
         } catch (IOException failure) {
-            return "the agent could not be unpacked: " + failure;
+            return "the agent could not be written to the data folder " + data + " (" + Processes.words(failure) + ")";
         }
     }
 
@@ -80,7 +80,7 @@ public final class Discovery {
         try {
             return Processes.joinPython(pid, carried("lupa-agent-python.zip"), serverUrl, app, agentKey);
         } catch (IOException failure) {
-            return "the agent could not be unpacked: " + failure;
+            return "the agent could not be written to the data folder " + data + " (" + Processes.words(failure) + ")";
         }
     }
 

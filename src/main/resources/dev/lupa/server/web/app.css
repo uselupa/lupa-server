@@ -795,7 +795,7 @@ button.dashed { border-style: dashed; color: var(--muted); }
 .door form { display: flex; flex-direction: column; gap: 12px; margin-top: 18px; }
 .door label { display: flex; flex-direction: column; gap: 0; font-size: 0.875rem; color: var(--text); }
 .door label b { font-weight: 700; font-size: 0.875rem; }
-.door input { min-height: 38px; margin-top: 0; background: transparent; border: 1px solid var(--line); border-radius: 10px; font-size: 0.875rem; }
+.door input { min-height: 38px; margin-top: 0; background: transparent; border: 1px solid var(--edge); border-radius: 10px; font-size: 0.875rem; }
 .door input.mono { font-family: var(--mono); }
 .door input[aria-invalid="true"] { border: 1.5px solid var(--err); }
 .door input:focus-visible { outline: 2px solid var(--val); outline-offset: 2px; }

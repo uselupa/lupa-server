@@ -207,7 +207,7 @@ public final class Replay {
             Thread.currentThread().interrupt();
             return unreachable(result, "interrupted");
         } catch (Exception failed) {
-            return unreachable(result, failed.getClass().getSimpleName() + ": " + String.valueOf(failed.getMessage()));
+            return unreachable(result, dev.lupa.protocol.Processes.words(failed));
         }
         return result;
     }
