@@ -105,6 +105,7 @@
               <transformers>
                 <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
                   <mainClass>dev.lupa.server.LupaServer</mainClass>
+                  <manifestEntries><Implementation-Version>${project.version}</Implementation-Version></manifestEntries>
                 </transformer>
               </transformers>
             </configuration>

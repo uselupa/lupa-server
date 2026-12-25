@@ -3,6 +3,7 @@ package dev.lupa.server.settings;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -60,6 +61,19 @@ class MaskingSettingsTest {
         assertEquals(List.of("salary"), read.get().get("names"));
         assertEquals(7, read.version());
         assertFalse(read.get().containsKey("shapes"));
+    }
+
+    @Test
+    void theHistorySaysWhichNamesChanged() {
+        var before = rules.get();
+        rules.update(Json.object("names", List.of("customerId", "token")));
+        var first = rules.get();
+        assertEquals("hides token; stopped hiding total", MaskingSettings.difference(before, first));
+        var second = rules.update(Json.object("names", List.of("token"), "bodyNames", List.of("vat")));
+        String said = MaskingSettings.difference(first, second);
+        assertTrue(said.contains("stopped hiding customerId"), said);
+        assertTrue(said.contains("hides vat in bodies"), said);
+        assertEquals("saved without a change", MaskingSettings.difference(second, second));
     }
 
     @Test

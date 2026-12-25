@@ -411,7 +411,7 @@ public final class RequestLog {
             long code = Json.number(request, "status", 0);
             boolean threw = request.containsKey("error");
             if (!status.isEmpty()) {
-                boolean match = "5xx".equals(status) ? code >= 500 : "4xx".equals(status) ? code >= 400 && code < 500
+                boolean match = status.matches("[1-5][0-9][0-9]") ? code == Integer.parseInt(status) : "5xx".equals(status) ? code >= 500 : "4xx".equals(status) ? code >= 400 && code < 500
                         : "error".equals(status) ? threw : "ok".equals(status) ? code > 0 && code < 400 && !threw
                         : "slow".equals(status) ? Boolean.TRUE.equals(request.get("slow")) : "picked".equals(status) ? Boolean.TRUE.equals(request.get("picked")) : true;
                 if (!match) {
@@ -421,7 +421,7 @@ public final class RequestLog {
             if (!method.isEmpty() && !method.equalsIgnoreCase(String.valueOf(request.get("method")))) {
                 continue;
             }
-            if (!needle.isEmpty() && !(request.get("path") + "?" + request.get("query")).toLowerCase(Locale.ROOT).contains(needle)) {
+            if (!needle.isEmpty() && !needle.equals(String.valueOf(code)) && !(request.get("path") + "?" + request.get("query")).toLowerCase(Locale.ROOT).contains(needle)) {
                 continue;
             }
             if (from != null && Instant.parse(String.valueOf(request.get("time"))).isBefore(from)) {

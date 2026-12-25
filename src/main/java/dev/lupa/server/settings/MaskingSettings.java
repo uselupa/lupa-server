@@ -40,6 +40,36 @@ public final class MaskingSettings {
                 "showOnly", new ArrayList<Object>());
     }
 
+    /** What changed between two sets of rules, in words for the history. */
+    public static String difference(Map<String, Object> before, Map<String, Object> after) {
+        List<String> parts = new ArrayList<>();
+        changed(parts, before, after, "names", "hides ", "stopped hiding ", "");
+        changed(parts, before, after, "bodyNames", "hides ", "stopped hiding ", " in bodies");
+        changed(parts, before, after, "showOnly", "shows only the listed names, added ", "removed from the only names shown: ", "");
+        return parts.isEmpty() ? "saved without a change" : String.join("; ", parts);
+    }
+
+    private static void changed(List<String> parts, Map<String, Object> before, Map<String, Object> after, String list, String added, String gone, String where) {
+        List<Object> more = new ArrayList<>(Json.list(after, list));
+        more.removeAll(Json.list(before, list));
+        List<Object> less = new ArrayList<>(Json.list(before, list));
+        less.removeAll(Json.list(after, list));
+        if (!more.isEmpty()) {
+            parts.add(added + few(more) + where);
+        }
+        if (!less.isEmpty()) {
+            parts.add(gone + few(less) + where);
+        }
+    }
+
+    private static String few(List<Object> names) {
+        List<String> first = new ArrayList<>();
+        for (Object name : names.subList(0, Math.min(10, names.size()))) {
+            first.add(String.valueOf(name));
+        }
+        return String.join(", ", first) + (names.size() > 10 ? " and " + (names.size() - 10) + " more" : "");
+    }
+
     /** The rules as they go to an agent: with hiding by shape switched off, because what is hidden is decided by the names alone. */
     public synchronized Map<String, Object> forAgents() {
         Map<String, Object> off = new LinkedHashMap<>();

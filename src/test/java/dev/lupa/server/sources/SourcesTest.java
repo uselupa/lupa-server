@@ -50,6 +50,16 @@ class SourcesTest {
     }
 
     @Test
+    void aFileAddedLaterIsFound() throws Exception {
+        file("src/shop/OrderService.java", "package shop;\n");
+        Sources sources = new Sources(root.toString());
+        assertNull(sources.find("shop.m_new"));
+        file("src/shop/m_new.py", "x = 1\n");
+        Thread.sleep(2100);
+        assertNotNull(sources.find("shop.m_new"));
+    }
+
+    @Test
     void readsTheCommitOfTheCheckout() throws Exception {
         file("src/shop/OrderService.java", "package shop;\n");
         file(".git/HEAD", "ref: refs/heads/main\n");

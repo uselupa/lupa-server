@@ -218,4 +218,29 @@ class ServerTest {
         }
         assertEquals(400, signIn("long-password-1", "203.0.113.5"), "no proxy is trusted, so all of these come from one address");
     }
+
+    private HttpResponse<String> asBoss(String path, String json) throws Exception {
+        return send(HttpRequest.newBuilder(URI.create(base + path)).header("Authorization", "Bearer " + TOKEN)
+                .POST(HttpRequest.BodyPublishers.ofString(json)));
+    }
+
+    @Test
+    void anAccountCannotTakeTheNameOfAPersonGivenWithUser() throws Exception {
+        for (String name : new String[] {"murad", "Murad", "Ayla"}) {
+            HttpResponse<String> answer = asBoss("/people", "{\"name\":\"" + name + "\",\"password\":\"long-password-1\"}");
+            assertEquals(400, answer.statusCode(), name);
+            assertTrue(answer.body().contains("there is already someone called"), answer.body());
+        }
+        assertEquals(201, asBoss("/people", "{\"name\":\"leyla\",\"password\":\"long-password-1\"}").statusCode());
+    }
+
+    @Test
+    void aMissingParameterIsNamed() throws Exception {
+        for (String path : new String[] {"/source", "/describe", "/describe?class=shop.Order", "/source?app=orders"}) {
+            HttpResponse<String> answer = get(path);
+            assertEquals(400, answer.statusCode(), path);
+            assertTrue(answer.body().contains("say which application and class"), answer.body());
+        }
+        assertEquals(200, get("/source?app=orders&class=shop.Order").statusCode());
+    }
 }

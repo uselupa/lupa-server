@@ -1,5 +1,8 @@
 package dev.lupa.server;
 
+import java.io.IOException;
+import java.net.SocketException;
+import java.nio.channels.UnresolvedAddressException;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.io.InputStream;
@@ -35,7 +38,7 @@ import dev.lupa.server.storage.JsonLines;
  * With {@code --tls-keystore} the server speaks HTTPS; the keystore is PKCS12 and its password
  * comes from the LUPA_TLS_PASSWORD environment variable. A users file is read again whenever it
  * changes. {@code --keep-events} is how many captured events stay on disk; older ones are dropped.
- * Web requests that applications report are kept for {@code --request-days} days (default 5, at most 30)
+ * Web requests that applications report are kept for {@code --request-days} days (default 5, at most 14)
  * and at most {@code --keep-requests} of them.
  * {@code --keep-audit} is how many entries the history of who did what holds; older ones are dropped.
  * {@code --trust-proxy} (or LUPA_TRUST_PROXY) names the reverse proxies in front of this server, so that wrong
@@ -55,7 +58,75 @@ public final class LupaServer {
     private LupaServer() {
     }
 
+    static final String HELP = """
+            The Lupa server: put watches on running applications and read what they catch, on http://127.0.0.1:7400
+
+            java -jar lupa-server.jar [options]
+
+              --port 7400                the port
+              --bind 127.0.0.1           the address to listen on; 0.0.0.0 lets other machines in
+              --data ./lupa-data         the folder for everything that is kept
+              --sources /path,/another   folders with the code of your applications, to show it (or LUPA_SOURCES)
+              --agent-key KEY            the key of the agents; without it one is made and kept (or LUPA_AGENT_KEY)
+              --user name:token[:apps[:read]]   a person or tool with a token; may be given more than once (or LUPA_USERS)
+              --users-file FILE          the same, one in a line; read again whenever it changes
+              --discover on|off          connect programs of this machine from the screen (or LUPA_DISCOVER)
+              --public-url URL           the address applications use, when it is another one (or LUPA_PUBLIC_URL)
+              --allow-origin URL,URL     web pages from there may use this server (or LUPA_ALLOW_ORIGIN)
+              --trust-proxy ADDRESS,...  the reverse proxies in front of this server (or LUPA_TRUST_PROXY)
+              --tls-keystore FILE        speak https; the password is read from LUPA_TLS_PASSWORD
+              --keep-events 100000       how many captured events stay, 1000 or more
+              --request-days 5           how many days web requests are kept, 1 to 14
+              --keep-requests 50000      how many web requests are kept, 100 or more
+              --keep-audit 100000        how many entries the history holds, 1000 or more
+              --version                  the version
+              --help                     this text
+
+            Guide: https://github.com/uselupa/lupa""";
+
+    /** Something in the options is wrong: one sentence for the person who typed them. */
+    static final class Usage extends Exception {
+        private static final long serialVersionUID = 1L;
+
+        Usage(String message) {
+            super(message);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        try {
+            run(args);
+        } catch (Usage wrong) {
+            System.err.println("lupa server: " + wrong.getMessage());
+            System.exit(2);
+        }
+    }
+
+    /** A number option. Outside its limits it is refused, or the nearest one is used and said. */
+    static int number(String option, String value, int least, int most, boolean strict) throws Usage {
+        long given;
+        try {
+            given = Long.parseLong(value.trim());
+        } catch (NumberFormatException wrong) {
+            throw new Usage(option + " needs a number, not '" + value + "'");
+        }
+        int used = (int) Math.max(least, Math.min(most, given));
+        if (used != given) {
+            String limits = most == Integer.MAX_VALUE ? least + " or more" : "from " + least + " to " + most;
+            if (strict) {
+                throw new Usage(option + " has to be " + limits + ", not " + value);
+            }
+            System.err.println(option + " has to be " + limits + ", not " + value + ": " + used + " is used");
+        }
+        return used;
+    }
+
+    private static String version() {
+        String version = LupaServer.class.getPackage().getImplementationVersion();
+        return version == null ? "(built from source)" : version;
+    }
+
+    private static void run(String[] args) throws Exception {
         int port = 7400;
         String bind = "127.0.0.1";
         String discover = System.getenv("LUPA_DISCOVER");
@@ -73,27 +144,58 @@ public final class LupaServer {
         String trustProxy = System.getenv("LUPA_TRUST_PROXY");
         String sources = System.getenv("LUPA_SOURCES");
         String allowOrigin = System.getenv("LUPA_ALLOW_ORIGIN");
-        for (int i = 0; i + 1 < args.length; i += 2) {
-            switch (args[i]) {
-                case "--port": port = Integer.parseInt(args[i + 1]); break;
-                case "--sources": sources = args[i + 1]; break;
-                case "--allow-origin": allowOrigin = args[i + 1]; break;
-                case "--bind": bind = args[i + 1]; break;
-                case "--discover": discover = args[i + 1]; break;
-                case "--public-url": publicUrl = args[i + 1]; break;
-                case "--data": data = Path.of(args[i + 1]); break;
-                case "--user": users.add(args[i + 1]); break;
-                case "--users-file": users.file(Path.of(args[i + 1])); break;
-                case "--tls-keystore": keystore = Path.of(args[i + 1]); break;
-                case "--keep-events": keepEvents = Math.max(1000, Integer.parseInt(args[i + 1])); break;
-                case "--request-days": requestDays = Math.max(1, Math.min(RequestLog.MAX_DAYS, Integer.parseInt(args[i + 1]))); break;
-                case "--keep-requests": keepRequests = Math.max(100, Integer.parseInt(args[i + 1])); break;
-                case "--keep-audit": keepAudit = Math.max(1000, Integer.parseInt(args[i + 1])); break;
-                case "--trust-proxy": trustProxy = args[i + 1]; break;
-                case "--agent-key": agentKey = args[i + 1]; break;
-                default:
-                    System.err.println("unknown option " + args[i]);
-                    System.exit(2);
+        for (int i = 0; i < args.length; i += 2) {
+            String option = args[i];
+            if (option.equals("--help") || option.equals("-h") || option.equals("help")) {
+                System.out.println(HELP);
+                return;
+            }
+            if (option.equals("--version") || option.equals("version")) {
+                System.out.println("lupa server " + version());
+                return;
+            }
+            if (!HELP.contains("\n  " + option + " ")) {
+                throw new Usage("unknown option " + option + ". See --help for the list");
+            }
+            if (i + 1 == args.length) {
+                throw new Usage(option + " needs a value. See --help");
+            }
+            String value = args[i + 1];
+            switch (option) {
+                case "--port": port = number(option, value, 1, 65_535, true); break;
+                case "--sources": sources = value; break;
+                case "--allow-origin": allowOrigin = value; break;
+                case "--bind": bind = value; break;
+                case "--discover": discover = value; break;
+                case "--public-url": publicUrl = value; break;
+                case "--data": data = Path.of(value); break;
+                case "--user": users.add(value); break;
+                case "--users-file":
+                    if (!Files.isReadable(Path.of(value)) || Files.isDirectory(Path.of(value))) {
+                        throw new Usage("--users-file: there is no file " + value + " that can be read");
+                    }
+                    users.file(Path.of(value));
+                    break;
+                case "--tls-keystore":
+                    keystore = Path.of(value);
+                    if (!Files.isRegularFile(keystore)) {
+                        throw new Usage("--tls-keystore: there is no file " + value);
+                    }
+                    break;
+                case "--keep-events": keepEvents = number(option, value, 1000, Integer.MAX_VALUE, false); break;
+                case "--request-days": requestDays = number(option, value, 1, RequestLog.MAX_DAYS, false); break;
+                case "--keep-requests": keepRequests = number(option, value, 100, Integer.MAX_VALUE, false); break;
+                case "--keep-audit": keepAudit = number(option, value, 1000, Integer.MAX_VALUE, false); break;
+                case "--trust-proxy": trustProxy = value; break;
+                case "--agent-key": agentKey = value; break;
+                default: throw new Usage("unknown option " + option + ". See --help for the list");
+            }
+        }
+        if (sources != null) {
+            for (String folder : sources.split(",")) {
+                if (!folder.isBlank() && !Files.isDirectory(Path.of(folder.trim()))) {
+                    System.err.println("--sources: there is no folder " + folder.trim() + ", so no code is shown from it");
+                }
             }
         }
         Accounts accounts = new Accounts(new JsonLines(data.resolve("accounts.jsonl")), new JsonLines(data.resolve("sessions.jsonl")));
@@ -162,13 +264,23 @@ public final class LupaServer {
             KeyStore store = KeyStore.getInstance("PKCS12");
             try (InputStream in = Files.newInputStream(keystore)) {
                 store.load(in, password.toCharArray());
+            } catch (IOException wrong) {
+                throw new Usage("--tls-keystore: " + keystore + " could not be opened; check the file and the password in LUPA_TLS_PASSWORD");
             }
             KeyManagerFactory keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
             keys.init(store, password.toCharArray());
             tls = SSLContext.getInstance("TLS");
             tls.init(keys.getKeyManagers(), null, null);
         }
-        api.start(bind, port, tls);
+        try {
+            api.start(bind, port, tls);
+        } catch (java.net.BindException taken) {
+            boolean inUse = String.valueOf(taken.getMessage()).toLowerCase(java.util.Locale.ROOT).contains("in use");
+            throw new Usage(inUse ? "port " + port + " is in use by another program. Stop that one, or choose another port with --port"
+                    : "cannot listen on " + bind + ":" + port + " (" + taken.getMessage() + ")");
+        } catch (SocketException | UnresolvedAddressException wrong) {
+            throw new Usage("cannot listen on " + bind + ":" + port + (wrong.getMessage() == null ? ", there is no such address" : " (" + wrong.getMessage() + ")"));
+        }
         System.out.println("lupa server listening on " + (tls == null ? "http" : "https") + "://" + bind + ":" + port + " (web screen at /), data in "
                 + data.toAbsolutePath());
     }

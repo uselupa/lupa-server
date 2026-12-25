@@ -167,7 +167,7 @@ public final class Replay {
         int wrote = writes(stored);
         if (wrote > 0 && !confirmWrites) {
             result.put("writes", wrote);
-            return blocked(result, "Last time this request ran " + wrote + " statement" + (wrote == 1 ? "" : "s") + " that change data. Confirm to send it to " + Json.string(target, "name", "") + ".");
+            return blocked(result, "Last time this request ran " + wrote + " statement" + (wrote == 1 ? " that changes" : "s that change") + " data. Confirm to send it to " + Json.string(target, "name", "") + ".");
         }
         String query = Json.string(stored, "query", "");
         boolean masked = query.contains("***") || body.contains("***");

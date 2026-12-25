@@ -393,7 +393,11 @@ public final class HttpApi {
         Map<String, String> query = query(exchange);
         String app = query.getOrDefault("app", "");
         String name = query.getOrDefault("class", "");
-        if (!user.sees(app) || !name.matches("[\\w.$]{1,200}")) {
+        if (app.isEmpty() && !user.seesEverything() || !name.matches("[\\w.$]{1,200}")) {
+            respond(exchange, 400, error("say which application and class: /source?app=...&class=..."));
+            return;
+        }
+        if (!user.sees(app)) {
             respond(exchange, 403, error("you are not allowed to read this application"));
             return;
         }
@@ -418,7 +422,11 @@ public final class HttpApi {
         Map<String, String> query = query(exchange);
         String app = query.getOrDefault("app", "");
         String name = query.getOrDefault("class", "");
-        if (!user.sees(app) || !name.matches("[\\w.$]{1,200}")) {
+        if (app.isEmpty() || !name.matches("[\\w.$]{1,200}")) {
+            respond(exchange, 400, error("say which application and class: /describe?app=...&class=..."));
+            return;
+        }
+        if (!user.sees(app)) {
             respond(exchange, 403, error("you are not allowed to read this application"));
             return;
         }
@@ -489,12 +497,21 @@ public final class HttpApi {
                 return;
             }
             Map<String, Object> request = Json.parseObject(body(exchange));
+            Map<String, Object> before = rules.get();
             Map<String, Object> saved = rules.update(request);
-            audit.record(user.name, "masking.update", "names=" + Json.list(saved, "names").size() + " bodyNames=" + Json.list(saved, "bodyNames").size()
-                    + " showOnly=" + Json.list(saved, "showOnly").size());
+            audit.record(user.name, "masking.update", dev.lupa.server.settings.MaskingSettings.difference(before, saved));
             respond(exchange, 200, Json.write(saved));
         } else {
             respond(exchange, 405, error("unsupported request"));
+        }
+    }
+
+    /** The people given with --user or --users-file are not accounts, but their names are taken all the same. */
+    private void notGiven(String name) {
+        for (User given : users.byToken().values()) {
+            if (given.name.equalsIgnoreCase(name)) {
+                throw new IllegalArgumentException("there is already someone called " + given.name);
+            }
         }
     }
 
@@ -526,6 +543,7 @@ public final class HttpApi {
             }
         } else if ("POST".equals(method)) {
             Map<String, Object> request = Json.parseObject(body(exchange));
+            notGiven(Json.string(request, "name", ""));
             accounts.create(Json.string(request, "name", null), Json.string(request, "password", null),
                     Json.list(request, "apps"), !Boolean.FALSE.equals(request.get("write")));
             audit.record(user.name, "account.create", Json.string(request, "name", ""));
@@ -852,6 +870,12 @@ public final class HttpApi {
         respond(exchange, 200, lines(events.latest(query.get("app"), query.get("probe"), limit)));
     }
 
+    /** A sentence when a number of a request is not from 1 to {@code most}; empty when it is, or is not there. */
+    private static String outside(Map<String, Object> request, String name, int most) {
+        long value = Json.number(request, name, 0);
+        return request.containsKey(name) && (value < 1 || value > most) ? " '" + name + "' must be from 1 to " + most : "";
+    }
+
     private void requests(HttpExchange exchange) throws IOException {
         User account = user(exchange);
         if (account == null) {
@@ -935,43 +959,32 @@ public final class HttpApi {
                 return;
             }
             String app = Json.string(request, "app", "");
-            if (ProbeBook.validApp(app) && (request.containsKey("slowMs") || request.containsKey("maxMb")) && !request.containsKey("capture")) {
+            boolean limits = request.containsKey("slowMs") || request.containsKey("maxMb") || request.containsKey("perMinute");
+            if (ProbeBook.validApp(app) && limits && !request.containsKey("capture")) {
                 if (!account.changes(app)) {
                     respond(exchange, 403, error("you are not allowed to change this application"));
                     return;
                 }
+                // All of them are looked at first, so that a wrong one changes nothing.
+                String wrong = outside(request, "slowMs", 600_000) + outside(request, "maxMb", 102_400) + outside(request, "perMinute", 10_000);
+                if (!wrong.isEmpty()) {
+                    respond(exchange, 400, error(wrong.trim()));
+                    return;
+                }
+                StringBuilder set = new StringBuilder(app);
                 if (request.containsKey("slowMs")) {
-                    long ms = Json.number(request, "slowMs", 0);
-                    if (ms < 1 || ms > 600_000) {
-                        respond(exchange, 400, error("'slowMs' must be from 1 to 600000"));
-                        return;
-                    }
-                    kept.slowMs(app, (int) ms);
+                    kept.slowMs(app, (int) Json.number(request, "slowMs", 0));
+                    set.append(" slowMs=").append(kept.slowMs(app));
                 }
                 if (request.containsKey("maxMb")) {
-                    long mb = Json.number(request, "maxMb", 0);
-                    if (mb < 1 || mb > 102_400) {
-                        respond(exchange, 400, error("'maxMb' must be from 1 to 102400"));
-                        return;
-                    }
-                    kept.maxMb(app, (int) mb);
+                    kept.maxMb(app, (int) Json.number(request, "maxMb", 0));
+                    set.append(" maxMb=").append(kept.maxMb(app));
                 }
-                audit.record(account.name, "requests.limit", app + " slowMs=" + request.get("slowMs") + " maxMb=" + request.get("maxMb"));
-                respond(exchange, 200, Json.write(kept.overview(app)));
-                return;
-            }
-            if (ProbeBook.validApp(app) && request.containsKey("perMinute") && !request.containsKey("capture")) {
-                int limit = (int) Json.number(request, "perMinute", 0);
-                if (!account.changes(app)) {
-                    respond(exchange, 403, error("you are not allowed to change this application"));
-                    return;
+                if (request.containsKey("perMinute")) {
+                    kept.perMinute(app, (int) Json.number(request, "perMinute", 0));
+                    set.append(" perMinute=").append(kept.perMinute(app));
                 }
-                if (limit < 1 || limit > 10_000) {
-                    respond(exchange, 400, error("'perMinute' must be from 1 to 10000"));
-                    return;
-                }
-                kept.perMinute(app, limit);
-                audit.record(account.name, "requests.limit", app + " perMinute=" + limit);
+                audit.record(account.name, "requests.limit", set.toString());
                 respond(exchange, 200, Json.write(kept.overview(app)));
                 return;
             }

@@ -25,6 +25,7 @@ public final class Sources {
     private final List<Path> roots = new ArrayList<>();
     private Map<String, List<Path>> byFileName = new HashMap<>();
     private long indexedAt;
+    private long indexTook;
 
     public Sources(String folders) {
         if (folders != null) {
@@ -61,6 +62,15 @@ public final class Sources {
         if (System.currentTimeMillis() - indexedAt > REFRESH_MILLIS) {
             index();
         }
+        Found found = look(className);
+        if (found == null && System.currentTimeMillis() - indexedAt > Math.max(2000, 10 * indexTook)) {
+            index();   // perhaps a file that was added since; not more often than the folders can be read
+            found = look(className);
+        }
+        return found;
+    }
+
+    private Found look(String className) {
         String outer = className.contains("$") ? className.substring(0, className.indexOf('$')) : className;
         // A Java class is one file named after it. A Python module is a file named after it, or the
         // __init__ file of a folder named after it.
@@ -99,6 +109,7 @@ public final class Sources {
     }
 
     private void index() {
+        long began = System.currentTimeMillis();
         Map<String, List<Path>> found = new HashMap<>();
         int[] count = {0};
         for (Path root : roots) {
@@ -121,6 +132,7 @@ public final class Sources {
         }
         byFileName = found;
         indexedAt = System.currentTimeMillis();
+        indexTook = indexedAt - began;
     }
 
     /** The short commit the checkout is at, read from its .git folder; empty when it is not a Git checkout. */
