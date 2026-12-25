@@ -312,7 +312,7 @@ public final class HttpApi {
         // no new classes would never send them again: ask. An older agent ignores the question.
         boolean sendClasses = !classesByApp.containsKey(app);
         // The hiding rules travel to an agent whenever its copy is not the current one.
-        Object rules = masking != null && Json.number(request, "masking", 0) != masking.version() ? masking.get() : "";
+        Object rules = masking != null && Json.number(request, "masking", 0) != masking.version() ? masking.forAgents() : "";
         respond(exchange, 200, Json.write(Json.object("probes", wanted, "masking", rules, "sendClasses", sendClasses, "capture", capture, "perMinute", requestLog == null ? 1200 : requestLog.perMinute(app),
                 "slowMs", requestLog == null ? 800 : requestLog.slowMs(app),
                 "trace", requestLog == null || requestLog.traceFor(app) == null ? "" : requestLog.traceFor(app),
@@ -491,7 +491,7 @@ public final class HttpApi {
             Map<String, Object> request = Json.parseObject(body(exchange));
             Map<String, Object> saved = rules.update(request);
             audit.record(user.name, "masking.update", "names=" + Json.list(saved, "names").size() + " bodyNames=" + Json.list(saved, "bodyNames").size()
-                    + " showOnly=" + Json.list(saved, "showOnly").size() + " shapes=" + saved.get("shapes"));
+                    + " showOnly=" + Json.list(saved, "showOnly").size());
             respond(exchange, 200, Json.write(saved));
         } else {
             respond(exchange, 405, error("unsupported request"));
@@ -595,7 +595,9 @@ public final class HttpApi {
             return;
         }
         if (!user.seesEverything() || !user.write) {
-            respond(exchange, 403, error("connecting applications is for people who may change every application"));
+            respond(exchange, 403, error("GET".equals(exchange.getRequestMethod())
+                    ? "the programs of a machine are listed for people who may change every application"
+                    : "connecting applications is for people who may change every application"));
             return;
         }
         String here = java.net.InetAddress.getLocalHost().getHostName();

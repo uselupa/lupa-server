@@ -18,11 +18,11 @@ public final class MaskingSettings {
     /** Nothing is hidden until the person who runs the server says so on the Settings page. */
     public static final List<String> DEFAULT_NAMES = List.of();
     public static final List<String> DEFAULT_BODY_NAMES = List.of();
-    /** Shapes of text that are hidden wherever they appear, whatever the field is called. */
-    public static final List<String> SHAPES = List.of("email", "phone", "card", "iban", "token", "urlLogin");
+    /** What an agent can hide by how it looks. The server hides by name only, and an agent hides all of these until it is told not to. */
+    private static final List<String> SHAPES = List.of("email", "phone", "card", "iban", "token", "urlLogin");
 
     private static final List<String> LISTS = List.of("names", "bodyNames", "showOnly");
-    /** What the answer to a reading holds besides the lists: a script may send all of it back. */
+    /** What the answer to a reading holds besides the lists, now or before 0.43: a script may send all of it back. */
     private static final List<String> IGNORED = List.of("shapes", "version", "defaults");
 
     private final JsonLines file;
@@ -32,17 +32,23 @@ public final class MaskingSettings {
         this.file = file;
         List<Map<String, Object>> stored = file.tail(1);
         this.current = stored.isEmpty() ? defaults() : stored.get(0);
-        // What is hidden is decided by the names alone: a value is not hidden for how it looks.
-        this.current.put("shapes", defaults().get("shapes"));
+        this.current.remove("shapes");   // written by an older version
     }
 
     private static Map<String, Object> defaults() {
-        Map<String, Object> shapes = new LinkedHashMap<>();
-        for (String shape : SHAPES) {
-            shapes.put(shape, Boolean.FALSE);
-        }
         return Json.object("version", 1L, "names", new ArrayList<Object>(DEFAULT_NAMES), "bodyNames", new ArrayList<Object>(DEFAULT_BODY_NAMES),
-                "shapes", shapes, "showOnly", new ArrayList<Object>());
+                "showOnly", new ArrayList<Object>());
+    }
+
+    /** The rules as they go to an agent: with hiding by shape switched off, because what is hidden is decided by the names alone. */
+    public synchronized Map<String, Object> forAgents() {
+        Map<String, Object> off = new LinkedHashMap<>();
+        for (String shape : SHAPES) {
+            off.put(shape, Boolean.FALSE);
+        }
+        Map<String, Object> rules = get();
+        rules.put("shapes", off);
+        return rules;
     }
 
     public synchronized Map<String, Object> get() {
@@ -58,7 +64,6 @@ public final class MaskingSettings {
     }
 
     /** Replaces the lists that are given. Throws {@link IllegalArgumentException} with a message for the person if they are not valid. */
-    @SuppressWarnings("unchecked")
     public synchronized Map<String, Object> update(Map<String, Object> request) {
         // A list that is misspelled or left out must not count as an empty one: that would show what was hidden, and nobody would be told.
         for (String key : request.keySet()) {
@@ -75,8 +80,7 @@ public final class MaskingSettings {
         List<Object> names = clean(request, "names");
         List<Object> bodyNames = clean(request, "bodyNames");
         List<Object> showOnly = clean(request, "showOnly");
-        Map<String, Object> shapes = (Map<String, Object>) defaults().get("shapes");
-        Map<String, Object> next = Json.object("version", version() + 1, "names", names, "bodyNames", bodyNames, "shapes", shapes, "showOnly", showOnly);
+        Map<String, Object> next = Json.object("version", version() + 1, "names", names, "bodyNames", bodyNames, "showOnly", showOnly);
         file.replace(List.of(next));
         current = next;
         return get();

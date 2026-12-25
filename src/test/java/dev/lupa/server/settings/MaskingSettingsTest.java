@@ -1,6 +1,7 @@
 package dev.lupa.server.settings;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.nio.file.Path;
@@ -40,6 +41,25 @@ class MaskingSettingsTest {
         rules.update(Json.parseObject("{\"names\":[]}"));
         assertEquals(List.of(), rules.get().get("names"));
         assertEquals(List.of("iban"), rules.get().get("bodyNames"));
+    }
+
+    @Test
+    void onlyAgentsAreToldThatHidingByShapeIsOff() {
+        assertFalse(rules.get().containsKey("shapes"));
+        assertFalse(rules.defaultRules().containsKey("shapes"));
+        Object shapes = rules.forAgents().get("shapes");
+        assertEquals(6, ((java.util.Map<?, ?>) shapes).size());
+        assertFalse(((java.util.Map<?, ?>) shapes).containsValue(Boolean.TRUE));
+    }
+
+    @Test
+    void theFileOfAnOlderVersionIsRead() throws java.io.IOException {
+        Path old = folder.resolve("old.jsonl");
+        java.nio.file.Files.writeString(old, "{\"version\":7,\"names\":[\"salary\"],\"bodyNames\":[],\"shapes\":{\"email\":true},\"showOnly\":[]}\n");
+        MaskingSettings read = new MaskingSettings(new JsonLines(old));
+        assertEquals(List.of("salary"), read.get().get("names"));
+        assertEquals(7, read.version());
+        assertFalse(read.get().containsKey("shapes"));
     }
 
     @Test
