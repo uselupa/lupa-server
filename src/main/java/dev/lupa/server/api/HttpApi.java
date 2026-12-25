@@ -58,6 +58,8 @@ public final class HttpApi {
 
     private static final int MAX_BODY = 4_000_000;
     private static final int MAX_EVENTS_PER_SYNC = 500;
+    /** The most captures one answer of /events holds: a screen that opens a watch counts its runs from these. */
+    private static final int MOST_EVENTS_READ = 1000;
     private static final int MAX_REQUESTS_PER_SYNC = 500;
 
     private final ProbeBook probes;
@@ -711,7 +713,22 @@ public final class HttpApi {
         }
         for (Object process : processes) {
             Map<String, Object> one = (Map<String, Object>) process;
-            one.put("connected", connected.contains(Json.string(one, "at", machine) + "#" + Json.number(one, "inner", Json.number(one, "pid", 0))));
+            String on = Json.string(one, "at", machine) + "#";
+            // gunicorn and uvicorn do not run the application themselves: their workers do, and those are connected
+            one.put("connected", connected.contains(on + Json.number(one, "inner", Json.number(one, "pid", 0)))
+                    || Json.list(one, "workers").stream().anyMatch(worker -> worker instanceof Number number && connected.contains(on + number.longValue())));
+        }
+    }
+
+    /**
+     * How often a watched block was entered. Hits count its lines, so a list could only say "352 line hits" until the
+     * watch was opened. Said only while every capture of the watch is still here, or the number would be too small.
+     */
+    private static void addRuns(Map<String, Object> probe, Map<String, long[]> runs) {
+        long[] counted = runs.get(Json.string(probe, "id", ""));
+        if (counted != null && counted[0] > 0 && Json.number(probe, "endLine", 0) > Json.number(probe, "line", 0)
+                && counted[1] >= Json.number(probe, "hits", 0) && counted[1] <= MOST_EVENTS_READ) {
+            probe.put("runs", counted[0]);
         }
     }
 
@@ -775,7 +792,9 @@ public final class HttpApi {
             Map<String, Long> perPerson = new java.util.TreeMap<>();
             long running = 0;
             long capturing = 0;
+            Map<String, long[]> runs = events.runs();
             for (Map<String, Object> probe : probes.all(agents::online)) {
+                addRuns(probe, runs);
                 String probeApp = Json.string(probe, "app", "");
                 if (!account.sees(probeApp) || (!app.isEmpty() && !app.equals(probeApp))) {
                     continue;

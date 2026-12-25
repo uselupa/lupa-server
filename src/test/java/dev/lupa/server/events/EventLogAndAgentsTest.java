@@ -30,6 +30,25 @@ class EventLogAndAgentsTest {
     }
 
     @Test
+    void runsOfAWatchAreCountedFromTheirNumbers() {
+        EventLog log = new EventLog(new JsonLines(folder.resolve("events.jsonl")), 1000);
+        for (int run = 1; run <= 3; run++) {
+            log.add("orders", "agent-a", "host-1", "p1", "", "OrderService:12", "", run);
+            log.add("orders", "agent-a", "host-1", "p1", "", "OrderService:13", "", run);
+        }
+        log.add("orders", "agent-b", "host-1", "p1", "", "OrderService:12", "", 1); // another instance numbers its own runs
+        log.add("orders", "agent-a", "host-1", "p2", "", "OrderService:12", "", 0); // an older agent does not number them
+        String now = "2026-12-11T10:00:00.000Z";
+        log.add("orders", "agent-a", "host-1", "p3", now, "OrderService:20", "", 4);
+        log.add("orders", "agent-a", "host-1", "p3", now, "OrderService.lambda:20", "", 5); // the lambda ran on another thread
+        log.add("orders", "agent-a", "host-1", "p3", now, "OrderService.lambda:31", "", 6); // nobody saw who handed this one over
+        assertEquals(4, log.runs().get("p1")[0]);
+        assertEquals(7, log.runs().get("p1")[1]);
+        assertEquals(0, log.runs().get("p2")[0]);
+        assertEquals(2, log.runs().get("p3")[0]);
+    }
+
+    @Test
     void eventsAndTheHighestWatchNumberSurviveARestart() {
         JsonLines file = new JsonLines(folder.resolve("events.jsonl"));
         EventLog log = new EventLog(file, 1000);
